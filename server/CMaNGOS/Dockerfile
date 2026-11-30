@@ -6,8 +6,8 @@
 ARG UBUNTU=ubuntu:24.04
 
 FROM ${UBUNTU} AS build
-ARG CMANGOS_REF=5731249195520323cb5fb9aa29761d4f033272ce
-ARG PLAYERBOTS_REF=6823423e07789c875f55a0fee9beeae0d3b69561
+ARG CMANGOS_REF=c11a36c67d14ded441f102dc1bbbdb61225699fd
+ARG PLAYERBOTS_REF=4a0c80e3fa3599a6abeb101cea3abb63b052a3c8
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential cmake git ca-certificates libmysqlclient-dev libssl-dev zlib1g-dev libbz2-dev \
         libboost-system-dev libboost-program-options-dev libboost-thread-dev libboost-regex-dev \
@@ -33,7 +33,7 @@ RUN cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DPCH=1 -DCMAKE_INSTALL_P
     && cmake --build /build -j"$(nproc)" && cmake --install /build
 
 FROM ${UBUNTU}
-ARG CLASSICDB_REF=603ece109099ce44a5447a1b1cffd65c7272d71c
+ARG CLASSICDB_REF=04bc47631b680b99cdfeee88488dafb5e871c207
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates git mariadb-client libmysqlclient21 libssl3t64 zlib1g libbz2-1.0 \
         libboost-system1.83.0 libboost-program-options1.83.0 libboost-thread1.83.0 libboost-regex1.83.0 \
