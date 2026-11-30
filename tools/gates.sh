@@ -11,14 +11,14 @@
 # `.github/workflows/ci.yml` runs the gates that need neither the install nor a display on a fork's
 # pull request: a gate added here goes there too, if it can run on a bare Linux runner.
 #
-#   scripts/gates.sh
+#   tools/gates.sh
 set -uo pipefail
 
 # Gate the checkout $PWD is in, not this file's: a caller in one worktree may run another's copy
 # by absolute path. Outside a checkout of this repo, gate this file's own checkout.
 here="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-[ -n "$root" ] && [ -f "$root/scripts/gates.sh" ] || root="$here"
+[ -n "$root" ] && [ -f "$root/tools/gates.sh" ] || root="$here"
 cd "$root" || exit 1
 echo "gating: $root"
 
@@ -39,7 +39,7 @@ tree_key() {
     rm -f "$tmpidx"
     [ -n "$t" ] || return 1
     printf '%s|%s|%s' "$t" "$(rustc -V 2>/dev/null)" \
-        "$(shasum "$root/scripts/gates.sh" 2>/dev/null | cut -d' ' -f1)"
+        "$(shasum "$root/tools/gates.sh" 2>/dev/null | cut -d' ' -f1)"
 }
 resolve_wow() { cargo run -q -p benilla-formats --example where 2>/dev/null || true; }
 # A delta only under docs/, in top-level *.md files or in the issue and PR templates keeps the
@@ -77,7 +77,7 @@ if [ "${GATES_FORCE:-}" != "1" ] && [ -n "$key_start" ] && [ -f "$stamp" ]; then
         echo "ALL GATES GREEN (memoized — $memo; GATES_FORCE=1 re-runs)"
         [ -d target ] && printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" \
             "$(git rev-parse --short HEAD 2>/dev/null || echo '-')" chain 0 memo >>target/.gates-timing 2>/dev/null
-        echo "  (a clean run is the fourth gate: scripts/smoke.sh — live logout/re-login round trip)"
+        echo "  (a clean run is the fourth gate: tools/smoke.sh — live logout/re-login round trip)"
         exit 0
     fi
 fi
@@ -124,8 +124,8 @@ run() {
 }
 
 run fmt cargo fmt --all -- --check
-# deviation-why: every `Deviation:` comment and `Deviates` row names its reason (`scripts/genmap.sh --check`).
-run deviation-why scripts/genmap.sh --check
+# deviation-why: every `Deviation:` comment and `Deviates` row names its reason (`tools/genmap.sh --check`).
+run deviation-why tools/genmap.sh --check
 run clippy cargo clippy --workspace --all-targets -- -D warnings
 
 # test: where the install resolves and the `wow-addons-vanilla` corpus link exists,
@@ -154,7 +154,7 @@ for c in "${BENILLA_RE:-}" "$root/../benilla-re" "${primary:+$primary/../benilla
     if [ -n "$c" ] && [ -d "$c/tables" ]; then re_checkout="$c"; break; fi
 done
 if [ -n "$re_checkout" ]; then
-    run reference scripts/sync-reference.py "$re_checkout" --check
+    run reference tools/sync-reference.py "$re_checkout" --check
 elif [ -n "$require_data" ] || [ "${BENILLA_REQUIRE_DATA:-}" = "1" ]; then
     echo "GATE FAILED: reference (no benilla-re checkout: set BENILLA_RE, or clone it beside the repo)"
     exit 1
@@ -163,25 +163,25 @@ else
     note_timing reference 0 SKIPPED
 fi
 
-run test env ${require_data:+BENILLA_REQUIRE_DATA=1} BENILLA_SKIP_LOG="$skips" "$root/scripts/unit-tests.sh" --workspace
-run doctest "$root/scripts/doc-tests.sh" --workspace
+run test env ${require_data:+BENILLA_REQUIRE_DATA=1} BENILLA_SKIP_LOG="$skips" "$root/tools/unit-tests.sh" --workspace
+run doctest "$root/tools/doc-tests.sh" --workspace
 report_skips test
 
 # test-no-install: refuses a test that reads the install without `wow_data_or_skip!`. `WOW_DATA=`
 # (set, empty) is the resolver's "no install"; no build reads it, so the test binaries are reused.
-run test-no-install env -u BENILLA_REQUIRE_DATA WOW_DATA= "$root/scripts/unit-tests.sh" --workspace
+run test-no-install env -u BENILLA_REQUIRE_DATA WOW_DATA= "$root/tools/unit-tests.sh" --workspace
 
 # doc-links: refuses a doc link to a `crate::`, `super::`, `self::` or `Self::` path whose leaf is
 # declared nowhere in the workspace. Narrow on purpose: every other unresolved link is a convention.
-run doc-links scripts/doc-links.py
+run doc-links tools/doc-links.py
 
 # message-catalog: `crates/benilla-ui/src/messages/catalog.rs` is what the vendored messages table
 # generates, byte for byte.
-run message-catalog scripts/gen-message-catalog.py --check
+run message-catalog tools/gen-message-catalog.py --check
 
 # pass-span-lint: refuses a second `pass_span` on a render pass whose span is still open, a fatal
 # wgpu validation error on Vulkan and a silent no-op on Metal and DX12, which no macOS run sees.
-run pass-span-lint scripts/pass-span-lint.py
+run pass-span-lint tools/pass-span-lint.py
 
 # player-clippy: the player build's own lints, which no other gate sees. `clippy` runs the dev
 # feature set and player-tests compiles under `cfg(test)`, where test code uses imports and items
@@ -201,7 +201,7 @@ run player-clippy cargo clippy -p benilla -p benilla-app --no-default-features -
 run player-tests env ${wow_data:+WOW_DATA="$wow_data"} \
     ${corpus:+BENILLA_ADDON_CORPUS="$root/wow-addons-vanilla"} \
     ${require_data:+BENILLA_REQUIRE_DATA=1} BENILLA_SKIP_LOG="$skips" \
-    "$root/scripts/unit-tests.sh" -p benilla-formats -p benilla-app --no-default-features --lib
+    "$root/tools/unit-tests.sh" -p benilla-formats -p benilla-app --no-default-features --lib
 report_skips player-tests
 
 # enforcer: `benilla-worldview` boots the engine plugins with no server, login, UI or player, in a
@@ -253,5 +253,5 @@ if [ -n "$key_end" ] && [ "$key_end" = "$key_start" ] && [ -d target ]; then
     printf '%s|%s%s\n' "$key_end" "$wow_data" "$corpus" > "$stamp" 2>/dev/null || true
 fi
 
-# The clean-run gate, scripts/smoke.sh, needs a server and a window: named here, not run.
-echo "  (a clean run is the fourth gate: scripts/smoke.sh — live logout/re-login round trip)"
+# The clean-run gate, tools/smoke.sh, needs a server and a window: named here, not run.
+echo "  (a clean run is the fourth gate: tools/smoke.sh — live logout/re-login round trip)"

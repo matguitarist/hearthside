@@ -1,4 +1,4 @@
-# Deviations still waiting for their reason (scripts/genmap.sh, "the reason check").
+# Deviations still waiting for their reason (tools/genmap.sh, "the reason check").
 # One `path<TAB>first twelve words of the comment` per line. This list only shrinks: when a comment
 # gains "because ...", delete its line here; never add one. A comment off the list must carry its reason.
 crates/benilla-app/assets/ui/KeyBindingsPage.xml	every bind, unbind and reset saves at once, as the era panel

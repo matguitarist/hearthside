@@ -364,7 +364,7 @@ MDESC='
 {
   echo "# benilla — generated deviations"
   echo
-  echo "> **GENERATED** by \`scripts/genmap.sh\` from the code — do not edit by hand; rerun the script"
+  echo "> **GENERATED** by \`tools/genmap.sh\` from the code — do not edit by hand; rerun the script"
   echo "> when a deviation is added or reworded. No timestamp — identical code yields an identical file."
   echo
   echo "benilla is the 1.12.1 client reimplemented: what the reference does is what benilla does. Where it"
@@ -403,11 +403,11 @@ echo "genmap: wrote $out/DEVIATIONS.md ($(wc -l < "$tmp/code.sorted" | tr -d ' '
 # ── the reason check ───────────────────────────────────────────────────────────────────────────────
 # `docs/METHOD.md`: a deviation is written down with the reference fact and why we differ. So a
 # `Deviation:` comment carries "because …" somewhere in its paragraph, and a CVar `Deviates` row
-# carries a Why. `scripts/deviation-why.allow` is the ratchet for the comments still waiting for a
+# carries a Why. `tools/deviation-why.allow` is the ratchet for the comments still waiting for a
 # reason: one `path<TAB>first twelve words` per line. It only shrinks. An entry that gained its reason,
 # or whose comment is gone or reworded, fails until it is removed; a comment off the list without
 # "because" fails; and an entry new against origin/main's copy of the list fails.
-allow=scripts/deviation-why.allow
+allow=tools/deviation-why.allow
 haveold=0
 if git cat-file -e "origin/main:$allow" 2>/dev/null; then
   haveold=1

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The doctests `scripts/unit-tests.sh` leaves to `cargo test` under cargo-nextest, which runs none:
+# The doctests `tools/unit-tests.sh` leaves to `cargo test` under cargo-nextest, which runs none:
 # those of the library packages among the ones named, or of every workspace library with
 # `--workspace`. Without nextest the unit-test run has run them already, so this does nothing.
 #
-#   scripts/doc-tests.sh --workspace
-#   scripts/doc-tests.sh benilla-ui benilla-app
+#   tools/doc-tests.sh --workspace
+#   tools/doc-tests.sh benilla-ui benilla-app
 set -euo pipefail
 cargo nextest --version >/dev/null 2>&1 || exit 0
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

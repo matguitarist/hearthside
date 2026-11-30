@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Addon-API coverage: how much of the 1.12.1 client's global surface benilla's UI VM presents.
 #
-#   scripts/api-coverage.sh              # the report
-#   scripts/api-coverage.sh --missing    # + every engine global we do not have
-#   scripts/api-coverage.sh --beyond     # + every global we have that 1.12 does not
+#   tools/api-coverage.sh              # the report
+#   tools/api-coverage.sh --missing    # + every engine global we do not have
+#   tools/api-coverage.sh --beyond     # + every global we have that 1.12 does not
 #
 # The 1.12 side is `reference/lua_globals.tsv`, the reference client's in-world `_G`; ours is a
 # real `UiScript::new()` dumped through `pairs(_G)`.
@@ -13,7 +13,7 @@ set -u
 cd "$(dirname "$0")/.."
 
 REF="reference/lua_globals.tsv"
-[ -f "$REF" ] || { echo "no $REF — run scripts/sync-reference.py" >&2; exit 1; }
+[ -f "$REF" ] || { echo "no $REF — run tools/sync-reference.py" >&2; exit 1; }
 
 show_missing=0
 show_beyond=0

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Vendor benilla-re's tables into `reference/` at the commit `reference/PIN` names.
 
-    scripts/sync-reference.py <benilla-re checkout>            copy the tables at the PIN
-    scripts/sync-reference.py <benilla-re checkout> --check    fail when a copy differs
+    tools/sync-reference.py <benilla-re checkout>            copy the tables at the PIN
+    tools/sync-reference.py <benilla-re checkout> --check    fail when a copy differs
 
 Each file is `git show <PIN>:tables/<name>` byte for byte. To update, put a new 40-hex commit of
 benilla-re in `reference/PIN` and run the script without `--check`.
@@ -43,7 +43,7 @@ def main():
     args = [a for a in sys.argv[1:] if a != "--check"]
     check = "--check" in sys.argv[1:]
     if len(args) != 1:
-        sys.exit("usage: scripts/sync-reference.py <benilla-re checkout> [--check]")
+        sys.exit("usage: tools/sync-reference.py <benilla-re checkout> [--check]")
     checkout = args[0]
     with open(os.path.join(REFERENCE, "PIN")) as f:
         pin = f.read().strip()
@@ -76,7 +76,7 @@ def main():
         sys.exit(
             "sync-reference: differs from benilla-re at the PIN: "
             + ", ".join(bad)
-            + " (run scripts/sync-reference.py <benilla-re checkout>)"
+            + " (run tools/sync-reference.py <benilla-re checkout>)"
         )
     if check:
         print(f"sync-reference: {len(TABLES)} tables match benilla-re at {pin[:12]}")
