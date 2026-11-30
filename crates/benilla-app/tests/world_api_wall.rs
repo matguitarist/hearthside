@@ -301,8 +301,9 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("wmo_portal::WmoPvsSet", "CLOSE/absorb"),
 ];
 
-/// The gate on the leak count. Lower it when a leak closes.
-const LEAK_CEILING: usize = 111;
+/// The gate on the leak count. Lower it when a leak closes. One is the survivors fork's:
+/// `world_map::set_start_map`, which `run_survivors` calls to start on its arena's map.
+const LEAK_CEILING: usize = 112;
 
 /// How far under [`LEAK_CEILING`] the count may sit before the test asks for the ceiling to be
 /// lowered: one closure does not fail the gate, a whole stage of work cannot go unrecorded.

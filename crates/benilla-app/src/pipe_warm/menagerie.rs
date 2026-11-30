@@ -919,7 +919,8 @@ mod tests {
         let families: [(&str, &[&str]); 3] = [
             ("MaterialPlugin::<", &["TerrainMaterial", "WdlMaterial"]),
             ("Material2dPlugin::<", &[]),
-            ("UiMaterialPlugin::<", &[]),
+            // The survivors mode's HUD lanes: first drawn once a run starts, behind its own menu.
+            ("UiMaterialPlugin::<", &["SweepUiMaterial", "FillMaterial"]),
         ];
         let own_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         // Anywhere in the pipe_warm module folder.
