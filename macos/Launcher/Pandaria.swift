@@ -23,6 +23,8 @@ final class PandariaServer: ObservableObject {
         case notSetUp
         /// The setup runs on the server, at this step.
         case settingUp(String)
+        /// An update of the server's software runs on the server (the dashboard's Update), at this step.
+        case updating(String)
         /// A step the launcher waits for: copying, start, stop.
         case busy(String)
         /// Its containers run, and the world is still loading: it takes logins once it listens.
@@ -50,8 +52,8 @@ final class PandariaServer: ObservableObject {
     /// The level of an administrator (`SEC_ADMINISTRATOR`), as `pandaria-account --gm` sets it.
     let adminLevel = 3
     /// The recipe's files the launcher keeps current on the server.
-    private static let scripts = ["home-compose", "home-setup", "compose.yaml", "pandaria-install", "Dockerfile", ".dockerignore",
-                                  "worldserver-start", "worldmaps.py"]
+    private static let scripts = ["home-compose", "home-setup", "home-update", "compose.yaml", "pandaria-install", "Dockerfile",
+                                  ".dockerignore", "worldserver-start", "worldmaps.py"]
 
     private var home: HomeServer { .shared }
     private var setUpDone = false
@@ -74,7 +76,7 @@ final class PandariaServer: ObservableObject {
     }
     var isBusy: Bool {
         switch phase {
-        case .busy, .checking: true
+        case .busy, .checking, .updating: true
         default: false
         }
     }
@@ -89,8 +91,12 @@ final class PandariaServer: ObservableObject {
     // MARK: - State
 
     func refresh() async {
-        guard !isBusy else { return }
-        await look()
+        // Only the launcher's own steps hold a look back: an update on the server is followed, so its
+        // end shows (`isBusy` counts it, to keep Play and the buttons off meanwhile).
+        switch phase {
+        case .busy, .checking: return
+        default: await look()
+        }
     }
 
     private func look() async {
@@ -114,6 +120,10 @@ final class PandariaServer: ObservableObject {
             phase = .settingUp(step)
         case "failed":
             phase = .failed("The setup stopped at: \(step) Show Log has its output.")
+        case "done" where status["update"] == "running":
+            // Its scripts are left as they are until it ends.
+            phase = .updating(status["updatestep"].map { $0.isEmpty ? "Starting…" : $0 } ?? "Starting…")
+            bots = nil
         case "done":
             await syncScripts()
             if status["world"] == "up" {
@@ -141,6 +151,8 @@ final class PandariaServer: ObservableObject {
             elif [ -f .setup-failed ]; then echo state=failed
             else echo state=none; fi
             echo "step=$(cat .setup-step 2>/dev/null)"
+            if [ -f .update-pid ] && kill -0 "$(cat .update-pid)" 2>/dev/null; then echo update=running; fi
+            echo "updatestep=$(cat .update-step 2>/dev/null)"
             echo "maps=$(ls storage/data/maps 2>/dev/null | grep -c '[.]map$')"
             for s in database:database authserver:auth worldserver:world; do
               echo "${s%%:*}=$(docker inspect -f '{{.State.Status}}' \(p)-${s#*:} 2>/dev/null)"
@@ -356,6 +368,7 @@ final class PandariaServer: ObservableObject {
         case .pandariaLogin: file = "\(logs)/Auth.log"
         case .pandariaDatabase: file = "\(logs)/DBErrors.log"
         case .pandariaSetup: file = "\(folder)/setup.log"
+        case .pandariaUpdate: file = "\(folder)/update.log"
         default: return ""
         }
         return try await home.ssh("tail -n \(lines) \(file) 2>/dev/null; true", quiet: true)

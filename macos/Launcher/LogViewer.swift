@@ -58,7 +58,7 @@ struct LogEntry: Identifiable, Sendable {
 enum LogSource: String, CaseIterable, Identifiable, Hashable {
     case game, gamePrevious, localServer, localCommands
     case homeServer, homeRealm, homeDatabase, homeSetup, homeUpdate
-    case pandariaWorld, pandariaLogin, pandariaDatabase, pandariaSetup
+    case pandariaWorld, pandariaLogin, pandariaDatabase, pandariaSetup, pandariaUpdate
     case foreverWorld, foreverLogin, foreverDatabase, foreverSetup, foreverUpdate
 
     var id: String { rawValue }
@@ -78,6 +78,7 @@ enum LogSource: String, CaseIterable, Identifiable, Hashable {
         case .pandariaLogin: "Login server"
         case .pandariaDatabase: "Database errors"
         case .pandariaSetup: "Setup"
+        case .pandariaUpdate: "Updates"
         case .foreverWorld: "Game server"
         case .foreverLogin: "Login server"
         case .foreverDatabase: "Database errors"
@@ -94,7 +95,7 @@ enum LogSource: String, CaseIterable, Identifiable, Hashable {
         case .homeRealm, .pandariaLogin, .foreverLogin: "person.badge.key"
         case .homeDatabase, .pandariaDatabase, .foreverDatabase: "cylinder.split.1x2"
         case .homeSetup, .pandariaSetup, .foreverSetup: "hammer"
-        case .homeUpdate, .foreverUpdate: "arrow.triangle.2.circlepath"
+        case .homeUpdate, .pandariaUpdate, .foreverUpdate: "arrow.triangle.2.circlepath"
         }
     }
 
@@ -102,7 +103,7 @@ enum LogSource: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .game, .gamePrevious: "Game"
         case .localServer, .localCommands: "Server on this Mac"
-        case .pandariaWorld, .pandariaLogin, .pandariaDatabase, .pandariaSetup: "Pandaria"
+        case .pandariaWorld, .pandariaLogin, .pandariaDatabase, .pandariaSetup, .pandariaUpdate: "Pandaria"
         case .foreverWorld, .foreverLogin, .foreverDatabase, .foreverSetup, .foreverUpdate: "Forever"
         default: "Home server"
         }
@@ -126,6 +127,7 @@ enum LogSource: String, CaseIterable, Identifiable, Hashable {
         case .pandariaLogin: "Auth.log"
         case .pandariaDatabase: "DBErrors.log"
         case .pandariaSetup: "setup.log"
+        case .pandariaUpdate: "update.log"
         case .foreverWorld: "Server.log"
         case .foreverLogin: "Bnet.log"
         case .foreverDatabase: "DBErrors.log"
@@ -314,7 +316,7 @@ enum LogReader {
                 // TrinityCore writes its files without a time or a level.
                 from = source == .pandariaLogin ? "authserver" : source == .foreverLogin ? "bnetserver" : "worldserver"
                 level = source == .pandariaDatabase || source == .foreverDatabase ? .error : guess(line)
-            case .homeSetup, .homeUpdate, .pandariaSetup, .foreverSetup, .foreverUpdate:
+            case .homeSetup, .homeUpdate, .pandariaSetup, .pandariaUpdate, .foreverSetup, .foreverUpdate:
                 if let m = match(step, line) {
                     time = m[0]; from = "step"; message = m[1]; level = guess(m[1]) == .error ? .error : .info
                 } else {
@@ -551,6 +553,7 @@ private struct LogView: View {
         case .homeUpdate: "No update has run on the home server yet."
         case .homeSetup: "The home server has no setup log."
         case .pandariaSetup: "Pandaria has no setup log on the home server."
+        case .pandariaUpdate: "No update has run on Pandaria yet: the home dashboard offers them."
         case .pandariaWorld, .pandariaLogin: "Start Pandaria (Settings › Pandaria) to see its log."
         case .foreverSetup: "Forever has no setup log on the home server."
         case .foreverUpdate: "No update has run on Forever yet: the home dashboard offers them."

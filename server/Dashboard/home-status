@@ -13,7 +13,7 @@
 #   home-status now                    write the status
 #   home-status tick                   `now`, then a minute of the dashboard's requests (cron's)
 #   home-status act <server> <action>  classic|pandaria|forever start|stop|restart|settings, classic backup,
-#                                      forever update|back|check (`../hearthside-forever/home-update`)
+#                                      pandaria|forever update|back|check (the server's `home-update`)
 #   home-status password               the dashboard's password, from standard input
 #   home-status schedule               run `tick` every minute and keep the dashboard container up
 set -euo pipefail
@@ -131,8 +131,10 @@ classic() {
     done < <($vd/home-backup list 2>/dev/null | head -n 5 || true)
 
     local refs="" settings="" key value updated
+    # As `home-update` reads them: the image's labels, `.refs`, the recipe's pins.
     for key in CMANGOS_REF PLAYERBOTS_REF CLASSICDB_REF; do
-        value=$(sed -n "s/^$key=//p" $vd/.refs 2>/dev/null || true)
+        value=$(docker image inspect -f "{{index .Config.Labels \"hearthside.vanilla.$key\"}}" $p:1 2>/dev/null || true)
+        [ -n "$value" ] && [ "$value" != "<no value>" ] || value=$(sed -n "s/^$key=//p" $vd/.refs 2>/dev/null || true)
         [ -n "$value" ] || value=$(sed -n "s/^ARG $key=//p" $vd/Dockerfile 2>/dev/null || true)
         refs+="${refs:+,}$(js "$key"):$(js "$value")"
     done
@@ -192,8 +194,7 @@ pandaria() {
     local errors="[]" log=$pd/storage/logs/Server.log
     [ ! -f $log ] || errors=$(tail -n 2000 $log | grep -Ev "$pnoise" | tail -n 8 | lines || true)
 
-    local ref settings="" key value
-    ref=$(sed -n 's/^ARG PANDARIA_REF=//p' $pd/Dockerfile 2>/dev/null || true)
+    local settings="" key value
     # As `worldserver-start` reads them: BOTS 300 when unset, the others the config's own.
     for key in BOTS BOTS_SYNC_LEVEL MAP_THREADS RATE_XP RATE_LOOT RATE_GOLD RATE_REPUTATION RATE_REST; do
         value=$(sed -n "s/^$key=//p" $pd/.env 2>/dev/null || true)
@@ -210,37 +211,39 @@ pandaria() {
 {"state":"$state","services":{"authserver":$(js "$auth"),"worldserver":$(js "$world"),"database":$(js "$database")},
 "since":$(js "$since"),"players":$players,"bots":$bots,"botLevels":$levels,"botPositions":[${dots}],"maps":$maps,
 "game":{"cpu":$c,"memory":$m},"databaseMemory":${mem[$pp-database]:-0},
-"software":{"PANDARIA_REF":$(js "$ref")},"settings":{${settings}},"errors":$errors}
+"software":$(software $pd $pp PANDARIA_REF),"settings":{${settings}},"errors":$errors}
 EOF
 }
 
-# What Forever's image was built from, as `home-update` reads it: its label, `.refs`, the recipe's pin.
-fref() {
-    local v
-    v=$(docker image inspect -f '{{index .Config.Labels "hearthside.forever.ref"}}' $fp:1 2>/dev/null || true)
-    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n 's/^FOREVER_REF=//p' $fd/.refs 2>/dev/null || true)
-    [ -n "$v" ] || v=$(sed -n 's/^ARG FOREVER_REF=//p' $fd/Dockerfile 2>/dev/null || true)
+# What a server's image was built from, as its `home-update` reads it: its label
+# (`hearthside.<name>.ref`), `.refs`, the recipe's pin. `built <folder> <project> <KEY>`.
+built() {
+    local dir=$1 project=$2 key=$3 v
+    v=$(docker image inspect -f "{{index .Config.Labels \"hearthside.${project#hearthside-}.ref\"}}" $project:1 2>/dev/null || true)
+    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n "s/^$key=//p" $dir/.refs 2>/dev/null || true)
+    [ -n "$v" ] || v=$(sed -n "s/^ARG $key=//p" $dir/Dockerfile 2>/dev/null || true)
     echo "$v"
 }
 
-# Forever's software: the commit it runs, the newest upstream (`home-update check`, run here in the
-# background every six hours, and again after an update), and its update in progress or failed.
-fsoftware() {
-    local built newest="" key value json="" update="" step checked
-    built=$(fref)
-    if [ -f $fd/.newest ]; then
-        checked=$(stat -c %Y $fd/.newest)
-        newest=$(sed -n 's/^built //p' $fd/.newest)
+# A server's software, Pandaria's or Forever's: the commit it runs, the newest upstream
+# (`home-update check`, run here in the background every six hours, and again after an update), and
+# its update in progress or failed. `software <folder> <project> <KEY>`.
+software() {
+    local dir=$1 project=$2 ref=$3 built newest="" key value json="" update="" step checked
+    built=$(built $dir $project $ref)
+    if [ -f $dir/.newest ]; then
+        checked=$(stat -c %Y $dir/.newest)
+        newest=$(sed -n 's/^built //p' $dir/.newest)
     fi
     # A failed check (GitHub out of reach) is tried again ten minutes later.
     local stale=0
     { [ "$newest" != "$built" ] || (($(date +%s) - ${checked:-0} > 21600)); } && stale=1
-    if [ $stale = 1 ] && [ -x $fd/home-update ] && ! busy $fd &&
-        { [ ! -f $fd/.checking ] || [ -n "$(find $fd/.checking -mmin +10 2>/dev/null)" ]; }; then
-        touch $fd/.checking
-        (cd $fd && nohup bash -c './home-update check >/dev/null 2>&1 && rm -f .checking' >/dev/null 2>&1 8>&- 9>&- &)
+    if [ $stale = 1 ] && [ -x $dir/home-update ] && ! busy $dir &&
+        { [ ! -f $dir/.checking ] || [ -n "$(find $dir/.checking -mmin +10 2>/dev/null)" ]; }; then
+        touch $dir/.checking
+        (cd $dir && nohup bash -c './home-update check >/dev/null 2>&1 && rm -f .checking' >/dev/null 2>&1 8>&- 9>&- &)
     fi
-    json="\"FOREVER_REF\":$(js "$built")"
+    json="$(js "$ref"):$(js "$built")"
     if [ "$newest" = "$built" ]; then
         while read -r key value; do
             case $key in
@@ -248,23 +251,23 @@ fsoftware() {
             behind) json+=",\"behind\":${value:-0}" ;;
             world) json+=",\"newWorld\":$([ "$value" = yes ] && echo true || echo false)" ;;
             esac
-        done <$fd/.newest
+        done <$dir/.newest
     fi
     for key in UPDATED PREVIOUS_REF; do
-        value=$(sed -n "s/^$key=//p" $fd/.refs 2>/dev/null || true)
+        value=$(sed -n "s/^$key=//p" $dir/.refs 2>/dev/null || true)
         [ -n "$value" ] || continue
         # Going back needs the old image and the databases saved at the update.
         if [ $key = PREVIOUS_REF ]; then
             local backup
-            backup=$(sed -n 's/^BACKUP=//p' $fd/.refs)
-            docker image inspect $fp:previous >/dev/null 2>&1 && [ -f "$fd/$backup" ] || continue
+            backup=$(sed -n 's/^BACKUP=//p' $dir/.refs)
+            docker image inspect $project:previous >/dev/null 2>&1 && [ -f "$dir/$backup" ] || continue
         fi
         json+=",$(js "$key"):$(js "$value")"
     done
-    step=$(cat $fd/.update-step 2>/dev/null || true)
-    if [ -f $fd/.update-pid ] && kill -0 "$(cat $fd/.update-pid)" 2>/dev/null; then update=running
-    elif [ -f $fd/.update-failed ]; then update=failed; fi
-    [ -z "$update" ] || json+=",\"update\":\"$update\",\"step\":$(js "$step"),\"updateTime\":$(stat -c %Y $fd/.update-step 2>/dev/null || echo 0)"
+    step=$(cat $dir/.update-step 2>/dev/null || true)
+    if [ -f $dir/.update-pid ] && kill -0 "$(cat $dir/.update-pid)" 2>/dev/null; then update=running
+    elif [ -f $dir/.update-failed ]; then update=failed; fi
+    [ -z "$update" ] || json+=",\"update\":\"$update\",\"step\":$(js "$step"),\"updateTime\":$(stat -c %Y $dir/.update-step 2>/dev/null || echo 0)"
     printf '{%s}' "$json"
 }
 
@@ -333,7 +336,7 @@ forever() {
 {"state":"$state","services":{"bnetserver":$(js "$bnet"),"worldserver":$(js "$world"),"database":$(js "$database")},
 "since":$(js "$since"),"players":$players,"bots":$bots,"botLevels":$levels,"botPositions":[${dots}],
 "game":{"cpu":$c,"memory":$m},"databaseMemory":${mem[$fp-database]:-0},
-"software":$(fsoftware),"settings":{${settings}},"errors":$errors,
+"software":$(software $fd $fp FOREVER_REF),"settings":{${settings}},"errors":$errors,
 "ai":$ai,"aiKey":$key}
 EOF
 }
@@ -374,10 +377,13 @@ run() {
     "forever start") $fd/home-compose up -d database worldserver bnetserver chat ;;
     "forever stop") $fd/home-compose stop chat bnetserver worldserver database ;;
     "forever restart") $fd/home-compose up -d database && $fd/home-compose up -d --force-recreate worldserver bnetserver chat ;;
-    # The update and the way back run on, detached, for most of an hour: the server shows as busy.
+    # The updates and the ways back run on, detached, for an hour or more: the server shows as busy.
     "forever update") $fd/home-update start ;;
     "forever back") $fd/home-update start-back ;;
     "forever check") $fd/home-update check >/dev/null && echo checked ;;
+    "pandaria update") $pd/home-update start ;;
+    "pandaria back") $pd/home-update start-back ;;
+    "pandaria check") $pd/home-update check >/dev/null && echo checked ;;
     *) echo "no such action: $1 $2"; return 2 ;;
     esac
 }
@@ -462,6 +468,7 @@ tick() {
             case $name in
             classic-start | classic-stop | classic-restart | classic-backup | classic-settings | \
                 pandaria-start | pandaria-stop | pandaria-restart | pandaria-settings | \
+                pandaria-update | pandaria-back | pandaria-check | \
                 forever-start | forever-stop | forever-restart | forever-settings | \
                 forever-update | forever-back | forever-check)
                 # In the background, without this tick's lock, so the status goes on.

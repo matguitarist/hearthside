@@ -73,6 +73,10 @@ struct PandariaPanel: View {
         case .busy(let what):
             busy(what)
 
+        case .updating(let step):
+            busy("Updating the server: \(step)")
+            note("The update runs on the home server, started from its dashboard. Play waits until it ends.")
+
         case .starting:
             busy("Starting: the world and its bots are loading…")
 
@@ -275,6 +279,8 @@ struct PandariaSettings: View {
                         }
                         Spacer()
                         Button("Show Logs…") { showLogs(.pandariaWorld, openWindow) }
+                        Button("Update Log") { showLogs(.pandariaUpdate, openWindow) }
+                            .help("The server's updates, started from the home dashboard")
                     }
                     .disabled(pandaria.isBusy)
                 }
@@ -334,7 +340,7 @@ extension PandariaServer {
     var health: Health {
         switch phase {
         case .running: .up
-        case .checking, .busy, .settingUp, .starting: .working
+        case .checking, .busy, .settingUp, .updating, .starting: .working
         case .stopped, .unreachable, .noDocker, .failed: .down
         case .notConnected, .notSetUp: .off
         }
@@ -348,6 +354,7 @@ extension PandariaServer {
         case .noDocker: "No Docker on the server"
         case .notSetUp: "Not set up"
         case .settingUp(let step): "Setting up: \(step)"
+        case .updating(let step): "Updating: \(step)"
         case .busy(let what): what
         case .starting: "Starting: the world is loading"
         case .stopped: "Stopped"
@@ -362,14 +369,14 @@ private struct PandariaPolling: ViewModifier {
 
     private var following: Bool {
         switch pandaria.phase {
-        case .settingUp, .starting: true
+        case .settingUp, .updating, .starting: true
         default: false
         }
     }
 
     func body(content: Content) -> some View {
         content.task(id: following) {
-            // Follow a setup on the server, or a world loading, while this view is open.
+            // Follow a setup or an update on the server, or a world loading, while this view is open.
             while following {
                 try? await Task.sleep(for: .seconds(15))
                 await pandaria.refresh()

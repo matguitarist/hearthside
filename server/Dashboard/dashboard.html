@@ -11,12 +11,12 @@
 <style>
 :root {
   --bg: #f5f5f7; --card: #ffffff; --text: #1d1d1f; --dim: #6e6e73; --line: #e5e5ea;
-  --green: #1f9d55; --orange: #c77700; --red: #d70015; --accent: #0a66d8; --bar: #0a66d8;
+  --green: #1f9d55; --orange: #c77700; --red: #d70015; --accent: #0a66d8; --bar: #0a66d8; --on-accent: #ffffff;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #111113; --card: #1c1c1f; --text: #f2f2f7; --dim: #98989f; --line: #2c2c30;
-          --green: #32d74b; --orange: #ff9f0a; --red: #ff453a; --accent: #4f9dff; --bar: #4f9dff; }
+          --green: #32d74b; --orange: #ff9f0a; --red: #ff453a; --accent: #4f9dff; --bar: #4f9dff; --on-accent: #0b1a2e; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text);
@@ -90,7 +90,7 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
        background: var(--bg); color: var(--text); cursor: pointer; }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 .btn:disabled { opacity: .45; cursor: default; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.small { font-size: 13px; padding: 2px 10px; text-transform: none; letter-spacing: 0; }
 .btn.right { float: right; margin-top: -3px; }
 .action { margin-top: 8px; font-size: 13px; color: var(--dim); }
@@ -513,8 +513,7 @@ function draw() {
   $("software").innerHTML = shown === "classic"
     ? `CMaNGOS ${ref("CMANGOS_REF")} · playerbots ${ref("PLAYERBOTS_REF")} · classic-db ${ref("CLASSICDB_REF")}` +
       (g.updated_software ? ` · updated ${new Date(g.updated_software).toLocaleDateString()}` : "")
-    : shown === "forever" ? foreverSoftware(g, s)
-    : `Mists of Pandaria 5.4.8 · LoA-Pandaria-Playerbots ${ref("PANDARIA_REF")}`;
+    : serverSoftware(g, s);
 
   const errors = g.errors || [];
   $("errors").classList.toggle("log", shown !== "classic");
@@ -524,27 +523,36 @@ function draw() {
     : "The bots' harmless " + (shown === "classic" ? "pathing, cooldown and spell" : "combat") + " messages are left out.";
 }
 
-// Forever's server software: the forever-bots commit it runs, the newest one with its Update button,
+// What Pandaria's and Forever's servers are built from, and the words for each.
+const SOFTWARE = {
+  pandaria: {ref: "PANDARIA_REF", name: "Mists of Pandaria 5.4.8 · LoA-Pandaria-Playerbots", newest: "the newest LoA-Pandaria-Playerbots",
+             build: "an hour or two"},
+  forever: {ref: "FOREVER_REF", name: "WoW Forever · Karrz1's forever-bots", newest: "the newest forever-bots", build: "most of an hour"},
+};
+
+// Pandaria's or Forever's server software: the commit it runs, the newest one with its Update button,
 // the update in progress or how it failed, and Go back after an update (`home-update` on the server).
-function foreverSoftware(g, s) {
+function serverSoftware(g, s) {
+  const what = SOFTWARE[shown];
   const sw = g.software || {}, short = r => `<code>${esc((r || "").slice(0, 7))}</code>`;
   const busy = !!pending(s) || g.state === "busy" || g.state === "missing", can = session.signedIn;
   const button = (action, text, primary) =>
     can ? ` <button class="btn small${primary ? " primary" : ""}" data-software="${action}"${busy ? " disabled" : ""}>${text}</button>` : "";
-  let html = `WoW Forever · Karrz1's forever-bots ${short(sw.FOREVER_REF)}` +
+  const built = sw[what.ref];
+  let html = `${what.name} ${short(built)}` +
     (sw.UPDATED ? ` · updated ${new Date(sw.UPDATED).toLocaleDateString()}` : "");
   if (sw.update === "running") {
     html += `<div class="note" style="margin-top:6px">Updating: ${esc(sw.step || "starting…")} The game is up until the new server is built, then down for a few minutes.</div>`;
   } else if (sw.update === "failed") {
     html += `<div class="action failed">The last update stopped at: ${esc(sw.step || "?")} The server was put back as it was. Its log is update.log in the server's folder.</div>`;
   }
-  if (sw.newest && sw.newest !== sw.FOREVER_REF && sw.update !== "running") {
+  if (sw.newest && sw.newest !== built && sw.update !== "running") {
     const when = sw.date ? new Date(sw.date).toLocaleDateString() : "";
     html += `<div style="margin-top:6px"><b>Newer:</b> ${esc(sw.title || sw.newest.slice(0, 7))}` +
       ` <span class="note">(${short(sw.newest)}, ${when}${sw.behind ? `, ${sw.behind} changes` : ""}` +
       `${sw.newWorld ? ", with a new world database" : ""})</span>${button("update", "Update…", true)}</div>`;
   } else if (sw.newest && sw.update !== "running") {
-    html += `<div class="note" style="margin-top:6px">The newest forever-bots${sw.checked ? `, checked ${ago(Date.parse(sw.checked) / 1000)}` : ""}.${button("check", "Check now")}</div>`;
+    html += `<div class="note" style="margin-top:6px">${what.newest[0].toUpperCase() + what.newest.slice(1)}${sw.checked ? `, checked ${ago(Date.parse(sw.checked) / 1000)}` : ""}.${button("check", "Check now")}</div>`;
   }
   if (sw.PREVIOUS_REF && sw.update !== "running") {
     html += `<div class="note" style="margin-top:6px">Before the last update: ${short(sw.PREVIOUS_REF)}.${button("back", "Go back…")}</div>`;
@@ -636,8 +644,8 @@ async function ask(action) {
     restart: `Restart ${NAMES[server]}? Anyone playing is disconnected for a few minutes.`,
     start: other && (s[other].state === "up" || s[other].state === "starting")
       ? `Start ${NAMES[server]}? ${NAMES[other]} stops first: the two servers share their ports.` : null,
-    update: `Update ${NAMES[server]} to "${(s[server].software || {}).title || "the newest forever-bots"}"?\n\n` +
-      "The new server is built first while this one keeps running: most of an hour. Then the game stops for a few minutes: " +
+    update: `Update ${NAMES[server]} to "${(s[server].software || {}).title || (SOFTWARE[server] || {}).newest}"?\n\n` +
+      `The new server is built first while this one keeps running: ${(SOFTWARE[server] || {}).build}. Then the game stops for a few minutes: ` +
       "every database is saved, and the new server updates them. Accounts and characters are kept. If anything fails, the server is put back as it was.",
     back: `Go back to the server from before the last update?\n\n` +
       "Its databases go back to the moment the update stopped the game: whatever was played since is lost. " +

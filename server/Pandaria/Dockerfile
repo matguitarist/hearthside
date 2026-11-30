@@ -1,13 +1,16 @@
 # syntax=docker/dockerfile:1
 # A third server, tried on the home server: Mists of Pandaria 5.4.8 (build 18414) with playerbots,
-# from LoA-Pandaria-Playerbots, built from source (its releases are Windows only). One image serves
-# the database install, the data extraction, authserver and worldserver. Pinned to the release the
-# database dumps come from.
+# from LoA-Pandaria-Playerbots, built from source. One image serves the database install, the data
+# extraction, authserver and worldserver. Pinned to a commit of its `playerbot` branch;
+# `PANDARIA_REF` moves it (`home-update` builds with the newest). A new install loads a release's
+# database dumps (`pandaria-install`), and the worldserver's updater brings them, and any install
+# after an update, forward from the SQL sources kept in the image.
 
 ARG UBUNTU=ubuntu:24.04
+ARG PANDARIA_REF=f141e25285d7f131e92973dbf7ced0c5161cc9e8
 
 FROM ${UBUNTU} AS build
-ARG PANDARIA_REF=9648ddfbb29c633200c02b08a9aaf4d75bf6ac58
+ARG PANDARIA_REF
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential g++-13 cmake git ca-certificates libmysqlclient-dev libssl-dev zlib1g-dev libbz2-dev \
         libreadline-dev libboost-all-dev \
@@ -19,6 +22,10 @@ RUN git init -q /src && cd /src && git remote add origin https://github.com/1Lin
 RUN sed -i 's/^inline bool dtQueryFilter::passFilter(/bool dtQueryFilter::passFilter(/' \
         /src/dep/recastnavigation/Detour/Source/DetourNavMeshQuery.cpp \
     && grep -q '^bool dtQueryFilter::passFilter(' /src/dep/recastnavigation/Detour/Source/DetourNavMeshQuery.cpp
+# `worldserver -u` (`--update-databases-only`) is declared but ignored: it starts the whole world.
+# Made to stop once the databases are open and updated, as in TrinityCore, for `home-update`.
+RUN perl -0pi -e 's/(std::shared_ptr<void> dbHandle\(nullptr, \[\]\(void\*\) \{ StopDB\(\); \}\);(\r?)\n)/$1    if (vm.count("update-databases-only"))$2\n        return 0;$2\n/' /src/src/server/worldserver/Main.cpp \
+    && grep -q 'if (vm.count("update-databases-only"))' /src/src/server/worldserver/Main.cpp
 # The objects stay in a build cache, so a change rebuilds only what it touches. JOBS leaves the
 # machine's other servers some cores.
 ARG JOBS=6
@@ -33,22 +40,34 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
         libboost-all-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/pandaria /opt/pandaria
-COPY --from=build /src/sql /opt/pandaria/sql
+# The SQL sources the worldserver's updater reads, laid out as the source tree (`SourceDirectory`).
+COPY --from=build /src/sql /opt/pandaria/src/sql
+COPY --from=build /src/modules/mod_playerbots/data/sql /opt/pandaria/src/modules/mod_playerbots/data/sql
 COPY --from=build /src/modules/mod_playerbots/config/playerbots.conf.dist /opt/pandaria/etc/playerbots.conf.dist
 COPY pandaria-install /usr/local/bin/
 
 # The configs, from each `.dist`: the databases at `database`, the data at /data, logs at /logs,
-# no console (no terminal in a container), SOAP for the launcher's commands, inside the network.
+# no console (no terminal in a container), SOAP for the launcher's commands, inside the network, and
+# the updater on for all four databases (1 auth, 2 characters, 4 world, 8 playerbots): at each start
+# it applies the SQL updates a database lacks, so an image newer than the database brings it forward.
 # The playerbots module reads its config from the working directory, bin.
 RUN cd /opt/pandaria/etc \
     && db='s#"127\.0\.0\.1;3306;[^;]*;[^;]*;\([a-z_]*\)"#"database;3306;pandaria;pandaria;\1"#' \
     && sed -e "$db" -e 's#^DataDir = .*#DataDir = "/data"#' -e 's#^LogsDir = .*#LogsDir = "/logs"#' \
         -e 's#^Console\.Enable = .*#Console.Enable = 0#' -e 's#^SOAP\.IP = .*#SOAP.IP = "0.0.0.0"#' \
+        -e 's#^SourceDirectory *=.*#SourceDirectory = "/opt/pandaria/src"#' \
+        -e 's#^MySQLExecutable *=.*#MySQLExecutable = "/usr/bin/mysql"#' \
+        -e 's#^Updates\.EnableDatabases *=.*#Updates.EnableDatabases = 15#' \
         worldserver.conf.dist > worldserver.conf \
     && sed -e "$db" -e 's#^LogsDir = .*#LogsDir = "/logs"#' authserver.conf.dist > authserver.conf \
     && cp playerbots.conf.dist playerbots.conf && ln -s ../etc/playerbots.conf ../bin/playerbots.conf \
     && grep -q '^DataDir = "/data"' worldserver.conf && grep -q 'database;3306;pandaria;pandaria;world' worldserver.conf \
     && grep -q 'database;3306;pandaria;pandaria;auth' authserver.conf \
-    && grep -q 'database;3306;pandaria;pandaria;playerbots' worldserver.conf
+    && grep -q 'database;3306;pandaria;pandaria;playerbots' worldserver.conf \
+    && grep -q '^SourceDirectory = "/opt/pandaria/src"' worldserver.conf && grep -q '^Updates.EnableDatabases = 15' worldserver.conf \
+    && grep -q '^MySQLExecutable = "/usr/bin/mysql"' worldserver.conf
+
+ARG PANDARIA_REF
+LABEL hearthside.pandaria.ref=${PANDARIA_REF}
 
 WORKDIR /opt/pandaria/bin

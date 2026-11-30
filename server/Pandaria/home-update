@@ -1,0 +1,247 @@
+#!/bin/bash
+# Moves the Pandaria server on the home server to the newest LoA-Pandaria-Playerbots (branch
+# `playerbot`), keeping every account, character and bot, and back again. The dashboard's buttons
+# start it through `home-status`, detached, as `home-setup` is: `.update-step` holds the step in
+# progress, then `.update-done` or `.update-failed`; the output goes to `update.log`.
+#
+#   home-update check       the built and the newest commit, into `.newest` for the dashboard and
+#                           printed: `built <sha>`, `newest <sha>`, `date <time>`, `title <line>`,
+#                           `behind <commits>`
+#   home-update start       `run` in the background
+#   home-update run [sha]   the update, to the newest commit or the one given
+#   home-update start-back  `back` in the background
+#   home-update back        the server from before the last update, with its databases as they were
+#                           when the update stopped the game; what was played since is lost
+#
+# The new server is built while the old one runs (an hour or two on a small CPU; the build cache
+# keeps what did not change). Then the game stops, the four databases are saved
+# (`storage/backups/`), and the new image's `worldserver -u` applies the SQL updates they lack, in a
+# container of its own that publishes no port, so the Classic server may keep the shared ports.
+# The server is started again only if it ran before. The old image stays as `:previous` for
+# `back`. Anything failing once the game stopped puts back the old image and the saved databases.
+# The maps, models and movement maps are kept: their formats have not moved since the setup's.
+set -euo pipefail
+# Failures inside `$(…)` count too: a backup that failed must stop the update.
+shopt -s inherit_errexit
+cd "$(dirname "$0")"
+p=hearthside-pandaria
+repo=1LineAtaTime/LoA-Pandaria-Playerbots
+branch=playerbot
+image=$p:1
+dc() { ./home-compose "$@"; }
+dbx() { docker exec -i -e MYSQL_PWD=password "$p-database" "$@"; }
+
+# What the image was built from: its label, else `.refs` after an update, else the recipe's pin.
+built() {
+    local v
+    v=$(docker image inspect -f '{{index .Config.Labels "hearthside.pandaria.ref"}}' "$image" 2>/dev/null || true)
+    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n 's/^PANDARIA_REF=//p' .refs 2>/dev/null)
+    [ -n "$v" ] || v=$(sed -n 's/^ARG PANDARIA_REF=//p' Dockerfile)
+    echo "$v"
+}
+api() { curl -fsSL --retry 2 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$repo/$1"; }
+newest() { curl -fsSL --retry 2 -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$repo/commits/$branch"; }
+sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
+set_ref() { touch .refs; sed -i "/^$1=/d" .refs; [ -z "$2" ] || echo "$1=$2" >>.refs; }
+
+check() {
+    local from to info date title behind
+    from=$(built)
+    to=$(newest)
+    sha "$to" || { echo "no newest commit: $to" >&2; return 1; }
+    info=$(api "commits/$to")
+    # The commit's own date and its message's first line, without jq.
+    date=$(sed -n 's/^ *"date": "\(.*\)",\{0,1\}$/\1/p' <<<"$info" | sed -n 2p)
+    title=$(sed -n 's/^ *"message": "\(.*\)",\{0,1\}$/\1/p' <<<"$info" | head -n 1 | sed -e 's/\\n.*//' -e 's/\\"/"/g')
+    behind=0
+    if [ "$from" != "$to" ]; then
+        behind=$(api "compare/$from...$to?per_page=1" | sed -n 's/^ *"ahead_by": \([0-9]*\),$/\1/p' | head -n 1)
+    fi
+    printf 'built %s\nnewest %s\ndate %s\ntitle %s\nbehind %s\nchecked %s\n' \
+        "$from" "$to" "$date" "$title" "${behind:-0}" "$(date -u +%FT%TZ)" | tee .newest.part
+    mv .newest.part .newest
+}
+
+case "${1:-}" in
+check) check; exit 0 ;;
+start | start-back)
+    [ ! -f .update-pid ] || ! kill -0 "$(cat .update-pid)" 2>/dev/null || { echo "an update is running"; exit 1; }
+    [ "$1" = start ] && what=run || what=back
+    rm -f .update-done .update-failed .update-step
+    echo "Starting…" >.update-step
+    (nohup ./home-update "$what" "${@:2}" >>update.log 2>&1 </dev/null &)
+    exit 0
+    ;;
+run | back) ;;
+*)
+    echo "usage: home-update check|start|run [sha]|start-back|back" >&2
+    exit 2
+    ;;
+esac
+
+echo $$ >.update-pid
+rm -f .update-done .update-failed
+mode=$1
+stopped=0
+was_running=0
+db_was_running=0
+saved=""
+undo=()
+step() { echo "$1" >.update-step; echo "== $(date '+%F %T') $1" >&2; shift; "$@"; }
+log() { echo "== $(date '+%F %T') $*" >&2; }
+
+# The world taking connections, as the launcher waits for it: loading it and logging the bots in
+# takes minutes. The worldserver restarts by itself when it stops (`unless-stopped`), so a restart
+# counts as a failure too.
+ready() {
+    local ip port _ restarts
+    ip=$(sed -n 's/^LAN_IP=//p' .env) port=$(sed -n 's/^WORLD_PORT=//p' .env)
+    restarts=$(docker inspect -f '{{.RestartCount}}' "$p-world")
+    for _ in $(seq 1 240); do
+        timeout 2 bash -c "</dev/tcp/$ip/${port:-8085}" 2>/dev/null && return 0
+        if [ "$(docker inspect -f '{{.State.Running}}' "$p-world" 2>/dev/null)" != true ] ||
+            [ "$(docker inspect -f '{{.RestartCount}}' "$p-world")" != "$restarts" ]; then
+            echo "the world server stopped while starting; its log is storage/logs/Server.log" >&2
+            return 1
+        fi
+        sleep 10
+    done
+    echo "the server did not come up in 40 minutes" >&2
+    return 1
+}
+
+# The database up and taking the root password.
+database_up() {
+    dc up -d database >/dev/null
+    local _
+    for _ in $(seq 1 150); do
+        [ "$(docker inspect -f '{{.State.Health.Status}}' "$p-database" 2>/dev/null)" = healthy ] &&
+            dbx mysql -uroot -N -B -e 'SELECT 1' >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    echo "the database did not start" >&2
+    return 1
+}
+
+# Pandaria's databases are there and keep the updater's record of what they hold.
+set_up() {
+    local n
+    n=$(dbx mysql -uroot -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'updates' AND table_schema IN ('auth','characters','world','playerbots')")
+    [ "$n" = 4 ] ||
+        { echo "Pandaria's databases are missing or lack their updates table ($n of 4): set Pandaria up again before updating" >&2; return 1; }
+}
+
+# The four databases into `storage/backups/<name>.sql.gz`; the last four are kept.
+save() {
+    local file=storage/backups/$1.sql.gz
+    mkdir -p storage/backups
+    dbx mysqldump -uroot --single-transaction --routines --events --triggers --add-drop-database \
+        --databases auth characters world playerbots | gzip -1 >"$file.part"
+    # mysqldump ends a whole dump with this line; anything less is no backup.
+    gunzip -c "$file.part" | tail -n 1 | grep -q '^-- Dump completed' || { echo "the backup is incomplete" >&2; return 1; }
+    mv "$file.part" "$file"
+    chmod 600 "$file"
+    ls -1t storage/backups/*.sql.gz 2>/dev/null | tail -n +5 | xargs -r rm -f
+    echo "$file"
+}
+restore() { gunzip -c "$1" | dbx mysql -uroot; }
+
+# The new image's updater over the databases, and nothing else: it stops once they are current.
+update_databases() { dc run --rm -T --no-deps --entrypoint /opt/pandaria/bin/worldserver worldserver -u; }
+
+# The server as it was found: running, or stopped (with its database, if that was stopped too).
+as_found() {
+    if [ $was_running = 1 ]; then
+        dc up -d database authserver worldserver
+    elif [ $db_was_running = 0 ]; then
+        dc stop database
+    fi
+}
+
+finish() {
+    local ok=$?
+    if [ $ok -ne 0 ] && [ ! -f .update-done ]; then
+        log "failed"
+        if [ $stopped = 1 ]; then
+            echo "Putting back the server as it was…" >.update-step
+            log "putting back the server as it was"
+            "${undo[@]}" || true
+            if [ -n "$saved" ]; then database_up && restore "$saved" || true; fi
+            as_found || true
+        fi
+        touch .update-failed
+    fi
+    rm -f .update-pid
+}
+trap finish EXIT
+
+[ "$(docker inspect -f '{{.State.Running}}' "$p-world" 2>/dev/null)" = true ] && was_running=1
+[ "$(docker inspect -f '{{.State.Running}}' "$p-database" 2>/dev/null)" = true ] && db_was_running=1
+stamp=$(date +%Y%m%d-%H%M%S)
+
+if [ "$mode" = run ]; then
+    from=$(built)
+    to=${2:-$(newest)}
+    sha "$to" || { echo "no commit to update to: $to"; exit 1; }
+    if [ "$from" = "$to" ]; then
+        log "already at $to"
+        touch .update-done
+        exit 0
+    fi
+    log "from $from to $to"
+    step "Checking the database…" database_up
+    set_up
+    # The old image becomes `:previous`, for `back` and for a failure below; the build retags `:1`.
+    docker image inspect "$image" >/dev/null 2>&1 || { echo "no image $image: set the server up first"; exit 1; }
+    docker rmi "$p:previous" >/dev/null 2>&1 || true
+    docker tag "$image" "$p:previous"
+    step "Building the new server from source (an hour or two)…" \
+        docker buildx build --load --build-arg "PANDARIA_REF=$to" -t "$image" .
+
+    stopped=1
+    undo=(docker tag "$p:previous" "$image")
+    step "Stopping the game…" dc stop worldserver authserver
+    saved=$(step "Saving the databases…" save "update-$stamp")
+    log "saved $saved"
+    step "Updating the databases…" update_databases
+    set_ref PANDARIA_REF "$to"
+    set_ref PREVIOUS_REF "$from"
+    set_ref BACKUP "$saved"
+    set_ref UPDATED "$(date -u +%FT%TZ)"
+    if [ $was_running = 1 ]; then
+        step "Starting the new server…" dc up -d database authserver worldserver
+        step "Waiting for the world to open…" ready
+    fi
+else
+    prev=$(sed -n 's/^PREVIOUS_REF=//p' .refs 2>/dev/null)
+    backup=$(sed -n 's/^BACKUP=//p' .refs 2>/dev/null)
+    [ -n "$prev" ] && [ -f "$backup" ] && docker image inspect "$p:previous" >/dev/null 2>&1 ||
+        { echo "there is no server from before the last update to go back to"; exit 1; }
+    gunzip -c "$backup" | tail -n 1 | grep -q '^-- Dump completed' || { echo "the backup from the update is incomplete: $backup"; exit 1; }
+    now=$(built)
+    log "back from $now to $prev, with $backup"
+    step "Checking the database…" database_up
+    docker tag "$image" "$p:undone"
+    stopped=1
+    undo=(docker tag "$p:undone" "$image")
+    step "Stopping the game…" dc stop worldserver authserver
+    saved=$(step "Saving the databases first…" save "before-going-back-$stamp")
+    log "saved $saved"
+    docker tag "$p:previous" "$image"
+    step "Putting back the databases from before the update…" restore "$backup"
+    set_ref PANDARIA_REF "$prev"
+    set_ref PREVIOUS_REF ""
+    set_ref BACKUP ""
+    set_ref UPDATED "$(date -u +%FT%TZ)"
+    if [ $was_running = 1 ]; then
+        step "Starting the server from before the update…" dc up -d database authserver worldserver
+        step "Waiting for the world to open…" ready
+    fi
+    docker rmi "$p:previous" "$p:undone" >/dev/null 2>&1 || true
+fi
+
+[ $was_running = 1 ] || [ $db_was_running = 1 ] || step "Stopping the database again, as it was…" dc stop database
+rm -f .newest
+touch .update-done
+echo "Done." >.update-step
+log "done"

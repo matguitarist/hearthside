@@ -1,16 +1,20 @@
 #!/bin/bash
 # The four databases from the release's dumps (`world.sql` complete; `auth`, `characters`,
-# `playerbots` schemas with their static data), once. The worldserver makes the bots on first start.
+# `playerbots` schemas with their static data), once. The worldserver's updater brings them up to
+# the image's commit at its first start, and makes the bots.
 set -euo pipefail
-release=${RELEASE:-v1.1.0-beta}
-zip=LoA-Pandaria-Playerbots-$release-win64-database.zip
+release=${RELEASE:-v1.1.1}
 mysql=(mysql -hdatabase -uroot "-p$MYSQL_ROOT_PASSWORD")
 if [ "$("${mysql[@]}" -N -B -e "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'world'")" != 0 ]; then
     echo "already installed"
     exit 0
 fi
 cd /tmp
-curl -fsSL -o db.zip "https://github.com/1LineAtaTime/LoA-Pandaria-Playerbots/releases/download/$release/$zip"
+# v1.1.1 names it `…-database.zip`; the releases before, `…-win64-database.zip`.
+for zip in "LoA-Pandaria-Playerbots-$release-database.zip" "LoA-Pandaria-Playerbots-$release-win64-database.zip"; do
+    curl -fsSL -o db.zip "https://github.com/1LineAtaTime/LoA-Pandaria-Playerbots/releases/download/$release/$zip" && break
+done
+[ -s db.zip ] || { echo "no database zip in release $release" >&2; exit 1; }
 unzip -q -o db.zip -d db
 "${mysql[@]}" -e "CREATE USER IF NOT EXISTS 'pandaria'@'%' IDENTIFIED BY 'pandaria';"
 for name in auth characters playerbots world; do
