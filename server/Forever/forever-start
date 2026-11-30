@@ -13,7 +13,7 @@
 set -euo pipefail
 etc=/opt/forever/etc
 : "${LAN_IP:?}" "${WORLD_PORT:?}"
-builds=$(echo "70862,70888,70938,70959,71037,${ACCEPT_BUILDS:-}" | tr ',' '\n' | grep -E '^[0-9]+$' | sort -un | paste -sd, -)
+builds=$(echo "70862,70888,70938,70959,71037,71091,71139,${ACCEPT_BUILDS:-}" | tr ',' '\n' | grep -E '^[0-9]+$' | sort -un | paste -sd, -)
 db() { echo "\"database;3306;forever;forever;$1\""; }
 
 # `set_key <file> <key> <value>`: the key's line set to the value, or added at the end.

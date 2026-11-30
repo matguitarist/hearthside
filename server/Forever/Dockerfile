@@ -10,7 +10,7 @@
 # carries the commit as its `hearthside.forever.ref` label.
 
 ARG UBUNTU=ubuntu:24.04
-ARG FOREVER_REF=7509ecbfcc1bf765f2c034443f20ef601ae5b926
+ARG FOREVER_REF=909a69a07dc19bec30bbe5729f566aee2a34fe3f
 
 FROM ${UBUNTU} AS source
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
