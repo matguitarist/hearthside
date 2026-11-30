@@ -4,9 +4,9 @@
 //! the next launch), and also smooths alpha-tested leaves and grass, which multisampling leaves
 //! jagged. `benilla_world::boot` leaves bevy's anti-aliasing out; this adds back SMAA alone.
 
+use benilla_world::view::WorldCamera;
 use bevy::anti_alias::smaa::{Smaa, SmaaPlugin, SmaaPreset};
 use bevy::prelude::*;
-use benilla_world::view::WorldCamera;
 
 /// The `smaa` CVar: 0 off, 1 on.
 #[derive(Resource, Debug, PartialEq)]

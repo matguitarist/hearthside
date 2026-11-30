@@ -45,8 +45,7 @@ use data::{AbilityDef, ClassDef, PassiveDef};
 pub(crate) static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn active() -> bool {
-    ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
-        || std::env::var_os("WOW_SURVIVORS").is_some()
+    ACTIVE.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("WOW_SURVIVORS").is_some()
 }
 
 pub(crate) struct SurvivorsPlugin;
