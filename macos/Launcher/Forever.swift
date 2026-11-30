@@ -97,8 +97,12 @@ final class ForeverServer: ObservableObject {
     // MARK: - State
 
     func refresh() async {
-        guard !isBusy else { return }
-        await look()
+        // Only the launcher's own steps hold a look back: an update on the server is followed, so its
+        // end shows (`isBusy` counts it, to keep Play and the buttons off meanwhile).
+        switch phase {
+        case .busy, .checking: return
+        default: await look()
+        }
     }
 
     private func look() async {
