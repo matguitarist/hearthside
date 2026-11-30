@@ -17,26 +17,39 @@ fn text_of(s: &UiScript, fontstring: &str) -> String {
 }
 
 /// The zone caches the app pushes on an area change: the minimap line is the subzone, else the
-/// zone; an empty PvP word or faction is nil.
+/// zone. The PvP word comes of the zone's row on a PvP realm against an Alliance template (friend
+/// 2, enemy 4): `"friendly"` an Alliance zone, `"hostile"` a Horde one, `"contested"` an ownerless
+/// one, `""` no row, each answered one with its faction name, `""` included.
 fn area(zone: &str, sub: &str, pvp: &str, faction: &str) -> ZoneTexts {
-    let some = |t: &str| (!t.is_empty()).then(|| t.to_string());
+    let mask = match pvp {
+        "friendly" => Some(2),
+        "hostile" => Some(4),
+        "contested" => Some(0),
+        _ => None,
+    };
     ZoneTexts {
         zone: zone.into(),
         real_zone: zone.into(),
         subzone: sub.into(),
         minimap: if sub.is_empty() { zone } else { sub }.into(),
-        pvp_type: some(pvp),
-        pvp_faction: some(faction),
+        pvp_zone: mask.map(|faction_group_mask| benilla_ui::script::ZonePvp {
+            capital: false,
+            faction_group_mask,
+            faction_name: faction.to_string(),
+        }),
         is_arena: false,
     }
 }
 
 fn set_area(s: &mut UiScript, zone: &str, sub: &str, pvp: &str, faction: &str) {
+    s.set_realm_pvp(true);
+    s.set_player_faction_masks(Some((2, 4)));
     s.set_zone_texts(area(zone, sub, pvp, faction));
 }
 
 fn harness() -> UiScript {
     let mut s = UiScript::new().unwrap();
+    s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     // The splash formats its territory and autofollow lines straight out of GlobalStrings.
     load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
@@ -271,6 +284,27 @@ fn room_to_room_hop_splashes_the_room_name_alone() {
     );
     assert!(visible(&s, "SubZoneTextFrame"));
     assert_eq!(text_of(&s, "SubZoneTextString"), "Library Wing");
+}
+
+/// A nil pvpType, a PvE realm outside a capital: no territory line, and the zone and subzone in
+/// the stock else-arm's cream (`ZoneText.xml:32-33`), not a faction colour.
+#[test]
+fn a_nil_pvp_type_splashes_uncoloured_with_no_territory_line() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = harness();
+    set_area(&mut s, "Elwynn Forest", "Goldshire", "", "");
+    s.fire_event("ZONE_CHANGED_NEW_AREA", vec![]);
+    assert!(visible(&s, "ZoneTextFrame"));
+    assert_eq!(text_of(&s, "PVPInfoTextString"), "");
+    for region in ["ZoneTextString", "SubZoneTextString"] {
+        let (r, g, b) = s
+            .eval::<(f32, f32, f32)>(&format!("return {region}:GetTextColor()"))
+            .unwrap();
+        assert!(
+            (r - 1.0).abs() < 1e-3 && (g - 0.9294).abs() < 1e-3 && (b - 0.7607).abs() < 1e-3,
+            "{region} is ({r}, {g}, {b})"
+        );
+    }
 }
 
 /// An FFA pit: `GetZonePVPInfo`'s isArena, the leaf area's flag `0x80`.

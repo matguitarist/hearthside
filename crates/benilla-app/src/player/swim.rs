@@ -117,7 +117,186 @@ pub(super) fn update_swimming(player: &mut Player, surface_y: Option<f32>, now: 
 fn stop_pitch(player: &mut Player, was: bool) {
     if was && !player.swimming {
         player.mover_pitch = 0.0;
+        // `0x7c6e80`'s `and 0xffdfff3f` clears the pitch bits with SWIMMING, sending nothing.
+        player.pitch_keys = None;
     }
+}
+
+/// The pitch keys' share of the input tick `0x514640`. A swimmer that may turn runs the pitch
+/// emitter `0x515010` (`0x514766`, `0x514777`): with the TurnOrAction bit clear, the net of
+/// PitchUp (`0x400`) and PitchDown (`0x800`) starts a pitch while none is latched (`0x60dda0`,
+/// latch `0x80000`), and a zero net stops a latched one (`0x60ddd0`); a latched pitch holds
+/// through a change of direction until the net passes zero. A unit that may not turn stops a
+/// latched pitch instead, sending only while swimming (`0x5147ca`-`0x5147fa`). The latch is the
+/// input's, so it outlives the water. Whether it started or stopped a pitch, each of which runs the
+/// movement guard `0x60e990(1, 0)` (`0x60ddaa`, `0x60ddda`): the auto-move's stop and the loot
+/// close.
+pub(super) fn pitch_emitter(
+    player: &mut Player,
+    (up, down): (bool, bool),
+    turn_or_action: bool,
+    may_turn: bool,
+    swimming: bool,
+) -> bool {
+    use crate::net::MoveKind;
+    if !may_turn {
+        if std::mem::take(&mut player.pitch_latch) && swimming {
+            stop_pitch_keys(player);
+            return true;
+        }
+        return false;
+    }
+    if !swimming || turn_or_action {
+        return false;
+    }
+    let net = i32::from(up) - i32::from(down);
+    match net.signum() {
+        0 => {
+            if std::mem::take(&mut player.pitch_latch) {
+                stop_pitch_keys(player);
+                return true;
+            }
+        }
+        sign if !player.pitch_latch => {
+            // Tags 0xb and 0xc (`0x61a240`): `0x7c6df0(up)` sets one bit and clears the other,
+            // and the drain sends 0xbf or 0xc0.
+            let up = sign > 0;
+            player.pitch_keys = Some(up);
+            player.pitch_send = Some(if up {
+                MoveKind::StartPitchUp
+            } else {
+                MoveKind::StartPitchDown
+            });
+            player.pitch_latch = true;
+            return true;
+        }
+        _ => {}
+    }
+    false
+}
+
+/// The mouse-look pitch hand-off, `0x515330` through `0x60de70` to `SetPitch` (`0x7c6f70`): the
+/// mover pitch takes the aim, held to ±89° by `0x5103e0` (`0x510412`-`0x510447`). `SetPitch`
+/// clears the pitch-key bits on every path (`0x7c6fa4`, `0x7c6fe1`), sending no stop, and the
+/// hand-off clears the input's pitch latch (`0x515378`), so a pitch key still held starts afresh
+/// at the emitter's next run. The queued set (tag 0x11, `0x6198a0`) drains through `0x615bc0`,
+/// which offers `MSG_MOVE_SET_PITCH` to the send ([`Player::set_pitch_due`]).
+pub(super) fn hand_off_pitch(player: &mut Player, aim: f32) {
+    use super::state::MOUSELOOK_PITCH_CLAMP;
+    player.mover_pitch = aim.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
+    player.pitch_keys = None;
+    player.pitch_latch = false;
+    player.set_pitch_due = true;
+}
+
+/// What the camera driver's swim levelling reads besides the pitch, the band and the CVars.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct LevelGates {
+    /// Command bit 0x400 or 0x800, a pitch key held (`0x50ebf1`).
+    pub(super) pitch_key: bool,
+    /// `0x6103a0`, an auto-move in flight: `/follow` or an approach (`0x50ebfa`).
+    pub(super) auto_moving: bool,
+    /// The drunk byte above 0 (`0x50eb7d`-`0x50eba7`).
+    pub(super) drunk: bool,
+    /// With command bit 0x1 (mouselook) held, the aim up-positive: the reference's down-positive
+    /// `[ebp-0x4]` negated, `[cam+0xf4]` plus the ground pitch `+0x108` while `+0xa8 <= 0` (never
+    /// under mouselook) held to ±89° by `0x50f710`, plus the pivot bias `+0x104` (`0x50eb57`).
+    pub(super) mouselook_aim: Option<f32>,
+    /// The unit swims (`0x50eb62`).
+    pub(super) swimming: bool,
+}
+
+/// The band's levelling window, shared by the per-frame levelling and the facing commit: the
+/// surface band while `cameraSubmergePitch` is above 0, the submerged band while
+/// `cameraSurfacePitch` is below 0, both CVars in radians (`0x50ec0b`-`0x50ec2a`,
+/// `0x5104e2`-`0x5104f9`). An aim must lie strictly inside it, up to `cameraSubmergePitch` down at
+/// the surface (`0x50ec75`-`0x50ec95`, `0x510532`-`0x510563`) and up to `-cameraSurfacePitch` up
+/// submerged (`0x50ec3f`-`0x50ec5f`, `0x5104fc`-`0x51052b`); no aim (mouselook up) needs the band
+/// alone.
+fn in_dive_window(
+    band: super::camera_water::WaterBand,
+    options: &super::camera_dynamics::CameraOptions,
+    aim: Option<f32>,
+) -> bool {
+    use super::camera_water::WaterBand;
+    let (surface, submerge) = (
+        options.surface_pitch.to_radians(),
+        options.submerge_pitch.to_radians(),
+    );
+    match band {
+        WaterBand::Surface => submerge > 0.0 && aim.is_none_or(|aim| -submerge < aim && aim < 0.0),
+        WaterBand::Submerge => surface < 0.0 && aim.is_none_or(|aim| 0.0 < aim && aim < -surface),
+        WaterBand::Clear => false,
+    }
+}
+
+/// The pitch the mouselook facing commit hands off (`0x5103e0`): the aim held to ±89°
+/// (`0x510412`-`0x510447`), or 0 for one inside the band's window ([`in_dive_window`]) with
+/// `cameraDive` on (`0x510490`), outside Track (`0x510471`) and sober (`0x5104a5`-`0x5104ce`). 1.12
+/// reads no pitch key, auto-move or swim here, so it zeroes a held key's or a follower's aim too.
+pub(super) fn commit_pitch(
+    aim: f32,
+    band: super::camera_water::WaterBand,
+    options: &super::camera_dynamics::CameraOptions,
+    track: bool,
+    drunk: bool,
+) -> f32 {
+    use super::state::MOUSELOOK_PITCH_CLAMP;
+    let aim = aim.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
+    if !track && options.dive && !drunk && in_dive_window(band, options, Some(aim)) {
+        0.0
+    } else {
+        aim
+    }
+}
+
+/// The camera driver's swim levelling (`0x50e8d0`, `0x50eb62`-`0x50ec9d`): a swimmer whose pitch
+/// is off level, with `cameraDive` on and no pitch key held, not auto-moving and not drunk, is
+/// set level through the pitch setter (`0x515330` with 0) inside the band's window
+/// ([`in_dive_window`]), which with mouselook held the aim must lie in. So a slight downward aim at
+/// the surface swims level, and a nose-down from the pitch keys levels again once the key is up.
+/// Returns whether it levelled.
+pub(super) fn level_swim_pitch(
+    player: &mut Player,
+    band: super::camera_water::WaterBand,
+    options: &super::camera_dynamics::CameraOptions,
+    gates: LevelGates,
+) -> bool {
+    // `0x50ebdd`: a pitch under 2^-22 is level already.
+    const LEVEL: f32 = 1.0 / 4_194_304.0;
+    if !gates.swimming
+        || !options.dive
+        || player.mover_pitch.abs() < LEVEL
+        || gates.pitch_key
+        || gates.auto_moving
+        || gates.drunk
+    {
+        return false;
+    }
+    let levels = in_dive_window(band, options, gates.mouselook_aim);
+    if levels {
+        hand_off_pitch(player, 0.0);
+    }
+    levels
+}
+
+/// Tag 0xd (`0x61a2e0`): `0x7c6e30` clears both bits, and the drain sends 0xc1.
+fn stop_pitch_keys(player: &mut Player) {
+    player.pitch_keys = None;
+    player.pitch_send = Some(crate::net::MoveKind::StopPitch);
+}
+
+/// The pitch keys' integration (`0x7c4f80`): the mover pitch moves at the pitch rate `0x7c5c90`,
+/// the turn rate `+0x9c` up for `0x40` and down for `0x80`, three quarters of it while a
+/// direction bit is set (`0x7c5cb3`), and is held to ±π/2.
+pub(super) fn integrate_pitch_keys(player: &mut Player, turn_rate: f32, moving: bool, dt: f32) {
+    let Some(up) = player.pitch_keys else {
+        return;
+    };
+    let rate = turn_rate * if moving { 0.75 } else { 1.0 };
+    let step = if up { rate } else { -rate } * dt;
+    player.mover_pitch = (player.mover_pitch + step)
+        .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
 }
 
 /// The take-off frame of a jump while swimming (`0x7c6230`), at any depth: [`SWIM_JUMP_SPEED`],
@@ -136,6 +315,23 @@ pub(super) fn breach_step(
     // The fresh arc's direction nibble seeds from the swim keys, as a ledge step-off's does.
     player.arc_dirs_set = player.horiz_vel.length_squared() > 0.0;
     player.knock_arc = false;
+    // The jump has made the body FALLING, so its substep takes the fall box (`0x633840`); a
+    // refused query hangs the leap at its start ([`super::edge`]).
+    let sweep = super::edge::Sweep::Fall {
+        drop: -player.vel_y * time.delta_secs(),
+    };
+    let travel = player.horiz_vel * time.delta_secs();
+    if !super::edge::may_resolve(world, player.pos, travel, sweep) {
+        return Outcome {
+            held: false,
+            grounded: false,
+            jumped: true,
+            knocked: false,
+            air_nudged: false,
+            ground: None,
+            gated: true,
+        };
+    }
     let half_h = Vec3::Y * (CAPSULE_HEIGHT * 0.5);
     let out = world.slide_body(
         capsule,
@@ -153,6 +349,7 @@ pub(super) fn breach_step(
         knocked: false,
         air_nudged: false,
         ground: None,
+        gated: false,
     }
 }
 
@@ -169,13 +366,21 @@ pub(super) struct SwimOutcome {
 /// frame, and turns the rest level at the same speed; returns the velocity and, when the cap bit,
 /// the travel pitch. The 1.12 client is seen swimming level at full speed along the surface; its
 /// own-input resolver (`0x634640`) as read slides a steep aim along the cap at `cos(pitch)·speed`,
-/// near zero, so the mechanism behind the seen behaviour is untraced.
-fn cap_redirect(input_vel: Vec3, cap: f32) -> (Vec3, Option<f32>) {
+/// near zero, so the mechanism behind the seen behaviour is untraced. `heading` is the level
+/// heading `h` of `0x7c5a20`, which a straight-up stroke turns along: the clamp `0x3fc90fdb`
+/// (`0x7c4f80`) gives `fl(cos P)` = -4.4e-8 in `0x7c5880`, so its level part is backward noise.
+fn cap_redirect(input_vel: Vec3, cap: f32, heading: Vec3) -> (Vec3, Option<f32>) {
     if input_vel.y <= 0.0 || input_vel.y <= cap {
         return (input_vel, None);
     }
     let speed = input_vel.length();
-    let level_dir = Vec3::new(input_vel.x, 0.0, input_vel.z).normalize_or_zero();
+    let level = Vec3::new(input_vel.x, 0.0, input_vel.z);
+    // A level part under 1e-4 of the stroke is that noise, not a direction.
+    let level_dir = if level.length() > speed * 1.0e-4 {
+        level.normalize()
+    } else {
+        heading
+    };
     let level_speed = (speed * speed - cap * cap).max(0.0).sqrt();
     (
         level_dir * level_speed + Vec3::Y * cap,
@@ -208,6 +413,7 @@ pub(super) fn swim_step(
     world: &benilla_world::collision::WorldCollision<'_, '_>,
     capsule: &Collider,
     input_vel: Vec3,
+    heading: Vec3,
     surface_y: Option<f32>,
     surface_at: impl Fn(Vec3) -> Option<f32>,
 ) -> SwimOutcome {
@@ -225,7 +431,7 @@ pub(super) fn swim_step(
         }
         _ => f32::INFINITY,
     };
-    let (vel, surface_pitch) = cap_redirect(input_vel, cap);
+    let (vel, surface_pitch) = cap_redirect(input_vel, cap, heading);
 
     let out = world.slide_body(
         capsule,
@@ -320,12 +526,37 @@ pub(super) fn drive_step(
     // The stroke rate's numerator is the flag speed whatever the pitch: `0x5fe2f0` divides
     // `GetCurrentSpeed` by the clip's speed, for local and observed units alike.
     player.swim_stroke_speed = if dir3 == Vec3::ZERO { 0.0 } else { dir_speed };
+    // A stroke runs a substep, an idle swimmer none (`0x634100`); its box keeps the vertical.
+    let stroke = dir3 * dir_speed;
+    if stroke != Vec3::ZERO
+        && !super::edge::may_resolve(
+            collide,
+            player.pos,
+            stroke * time.delta_secs(),
+            super::edge::Sweep::Swim,
+        )
+    {
+        player.vel_y = 0.0;
+        let outcome = Outcome {
+            held: false,
+            grounded: false,
+            jumped: false,
+            knocked: false,
+            air_nudged: false,
+            ground: None,
+            gated: true,
+        };
+        return SwimFrame { outcome, pitch };
+    }
+    // The level heading (`0x7c5a20`'s `h`): the facing turned by the direction keys.
+    let heading = (basis.0 * swim_fwd + basis.1 * swim_side).normalize_or_zero();
     let out = swim_step(
         player,
         time,
         collide,
         capsule,
-        dir3 * dir_speed,
+        stroke,
+        heading,
         rest_line,
         |feet| surface_over_feet(world, feet),
     );
@@ -343,6 +574,7 @@ pub(super) fn drive_step(
         knocked: false,
         air_nudged: false,
         ground: None, // swimming detaches from any platform frame below
+        gated: false,
     };
     SwimFrame { outcome, pitch }
 }
@@ -380,6 +612,300 @@ pub(super) fn translate_amounts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `0x515010`: a net press starts its pitch once, a zero net stops it, a switch of direction
+    /// with the latch set does nothing until the net passes zero, and TurnOrAction holds it.
+    #[test]
+    fn the_pitch_emitter_starts_and_stops_as_0x515010_does() {
+        use crate::net::MoveKind;
+        let mut p = Player::default();
+        let tick = |p: &mut Player, keys, turn, may_turn, swim| {
+            let emitted = pitch_emitter(p, keys, turn, may_turn, swim);
+            assert_eq!(emitted, p.pitch_send.is_some());
+            p.pitch_send.take()
+        };
+        assert_eq!(
+            tick(&mut p, (true, false), false, true, false),
+            None,
+            "dry land"
+        );
+        assert!(!p.pitch_latch);
+        assert_eq!(
+            tick(&mut p, (true, false), false, true, true),
+            Some(MoveKind::StartPitchUp)
+        );
+        assert_eq!(p.pitch_keys, Some(true));
+        assert_eq!(tick(&mut p, (true, false), false, true, true), None, "held");
+        assert_eq!(
+            tick(&mut p, (false, true), false, true, true),
+            None,
+            "a latched pitch keeps its direction"
+        );
+        assert_eq!(p.pitch_keys, Some(true));
+        assert_eq!(
+            tick(&mut p, (true, true), false, true, true),
+            Some(MoveKind::StopPitch),
+            "a zero net stops it"
+        );
+        assert_eq!(p.pitch_keys, None);
+        assert_eq!(
+            tick(&mut p, (false, true), false, true, true),
+            Some(MoveKind::StartPitchDown)
+        );
+        assert_eq!(p.pitch_keys, Some(false));
+        assert_eq!(
+            tick(&mut p, (false, false), true, true, true),
+            None,
+            "the TurnOrAction bit skips the emitter"
+        );
+        assert_eq!(
+            tick(&mut p, (false, false), false, false, true),
+            Some(MoveKind::StopPitch),
+            "a stun stops a latched pitch"
+        );
+        assert!(!p.pitch_latch);
+        // The latch outlives the water: out of it nothing runs, and a stun clears it unsent.
+        assert_eq!(
+            tick(&mut p, (true, false), false, true, true),
+            Some(MoveKind::StartPitchUp)
+        );
+        assert_eq!(tick(&mut p, (false, false), false, true, false), None);
+        assert!(p.pitch_latch);
+        assert_eq!(tick(&mut p, (false, false), false, false, false), None);
+        assert!(!p.pitch_latch);
+    }
+
+    /// The mouse-look hand-off (`0x515330` → `0x7c6f70`): the aim lands under the ±89° clamp, the
+    /// pitch-key bits clear unsent (`0x7c6fa4`, `0x7c6fe1`) and the input's latch with them
+    /// (`0x515378`), so a pitch key held through the drag adds nothing and starts afresh after it.
+    #[test]
+    fn the_mouselook_hand_off_clears_the_pitch_keys_and_their_latch() {
+        use crate::net::MoveKind;
+        let mut p = Player::default();
+        pitch_emitter(&mut p, (true, false), false, true, true);
+        assert_eq!(p.pitch_send.take(), Some(MoveKind::StartPitchUp));
+        hand_off_pitch(&mut p, 0.3);
+        assert_eq!(
+            (p.mover_pitch, p.pitch_keys, p.pitch_latch),
+            (0.3, None, false)
+        );
+        assert_eq!(p.pitch_send, None, "the clear sends no stop");
+        integrate_pitch_keys(&mut p, 2.0, false, 0.25);
+        assert_eq!(p.mover_pitch, 0.3, "the held key adds no pitch");
+        pitch_emitter(&mut p, (true, false), true, true, true);
+        assert_eq!(p.pitch_send.take(), None, "the drag holds the emitter");
+        pitch_emitter(&mut p, (true, false), false, true, true);
+        assert_eq!(
+            p.pitch_send.take(),
+            Some(MoveKind::StartPitchUp),
+            "after the drag the held key starts afresh"
+        );
+        hand_off_pitch(&mut p, 2.0);
+        assert_eq!(p.mover_pitch, super::super::state::MOUSELOOK_PITCH_CLAMP);
+    }
+
+    /// `0x50e8d0`'s swim levelling at the registered CVars (`cameraDive` 1, `cameraSurfacePitch`
+    /// 0, `cameraSubmergePitch` 18): a nose-down levels in the surface band once no pitch key is
+    /// held, and stays below it; a held key, an approach, drink or `cameraDive` 0 keep it;
+    /// `cameraSurfacePitch` below 0 levels the submerged band too.
+    #[test]
+    fn the_camera_levels_a_key_pitched_swimmer_in_the_surface_band() {
+        use super::super::camera_dynamics::CameraOptions;
+        use super::super::camera_water::WaterBand;
+        let opts = CameraOptions::default();
+        let free = LevelGates {
+            swimming: true,
+            ..LevelGates::default()
+        };
+        let pitched = || Player {
+            mover_pitch: -1.2,
+            ..Player::default()
+        };
+
+        let mut p = pitched();
+        assert!(level_swim_pitch(&mut p, WaterBand::Surface, &opts, free));
+        assert_eq!(
+            (p.mover_pitch, p.set_pitch_due),
+            (0.0, true),
+            "sent as a set"
+        );
+
+        for band in [WaterBand::Submerge, WaterBand::Clear] {
+            let mut p = pitched();
+            assert!(!level_swim_pitch(&mut p, band, &opts, free), "{band:?}");
+            assert_eq!(p.mover_pitch, -1.2);
+        }
+        for gates in [
+            LevelGates {
+                pitch_key: true,
+                ..free
+            },
+            LevelGates {
+                auto_moving: true,
+                ..free
+            },
+            LevelGates {
+                drunk: true,
+                ..free
+            },
+            LevelGates {
+                swimming: false,
+                ..free
+            },
+        ] {
+            let mut p = pitched();
+            assert!(
+                !level_swim_pitch(&mut p, WaterBand::Surface, &opts, gates),
+                "{gates:?}"
+            );
+        }
+        let off = CameraOptions {
+            dive: false,
+            ..opts
+        };
+        assert!(!level_swim_pitch(
+            &mut pitched(),
+            WaterBand::Surface,
+            &off,
+            free
+        ));
+        let below = CameraOptions {
+            surface_pitch: -10.0,
+            ..opts
+        };
+        assert!(level_swim_pitch(
+            &mut pitched(),
+            WaterBand::Submerge,
+            &below,
+            free
+        ));
+        let mut level = Player::default();
+        assert!(!level_swim_pitch(
+            &mut level,
+            WaterBand::Surface,
+            &opts,
+            free
+        ));
+        assert!(!level.set_pitch_due, "a level swimmer sends nothing");
+    }
+
+    /// `0x50ec3f`-`0x50ec95`: with mouselook held, the surface band levels only an aim strictly
+    /// between `cameraSubmergePitch` down and level, and the submerged band one strictly between
+    /// level and `-cameraSurfacePitch` up; an aim outside the window keeps its pitch.
+    #[test]
+    fn mouselook_levels_only_inside_the_bands_window() {
+        use super::super::camera_dynamics::CameraOptions;
+        use super::super::camera_water::WaterBand;
+        let opts = CameraOptions {
+            surface_pitch: -10.0,
+            ..CameraOptions::default()
+        };
+        let looking = |aim_deg: f32| LevelGates {
+            swimming: true,
+            mouselook_aim: Some(aim_deg.to_radians()),
+            ..LevelGates::default()
+        };
+        let levels = |band, aim_deg: f32| {
+            let mut p = Player {
+                mover_pitch: aim_deg.to_radians(),
+                ..Player::default()
+            };
+            level_swim_pitch(&mut p, band, &opts, looking(aim_deg))
+        };
+        for (aim, want) in [
+            (-1.0, true),
+            (-17.9, true),
+            (-18.5, false),
+            (0.5, false),
+            (-45.0, false),
+        ] {
+            assert_eq!(levels(WaterBand::Surface, aim), want, "surface, {aim}");
+        }
+        for (aim, want) in [(1.0, true), (9.9, true), (10.5, false), (-1.0, false)] {
+            assert_eq!(levels(WaterBand::Submerge, aim), want, "submerged, {aim}");
+        }
+        assert!(!levels(WaterBand::Clear, -1.0));
+    }
+
+    /// `0x5103e0`'s facing commit hands off 0 for an aim inside the band's window behind only Track,
+    /// `cameraDive` and drink: a surface swimmer's slight-down aim under a pitch key and an
+    /// approach, which the per-frame levelling skips (`0x50ebf1`, `0x50ebfa`), still commits level.
+    #[test]
+    fn the_facing_commit_levels_an_aim_inside_the_bands_window_whatever_the_keys() {
+        use super::super::camera_dynamics::CameraOptions;
+        use super::super::camera_water::WaterBand;
+        let opts = CameraOptions::default();
+        let aim = (-10.0_f32).to_radians();
+        let mut p = Player {
+            mover_pitch: aim,
+            ..Player::default()
+        };
+        let keyed = LevelGates {
+            swimming: true,
+            pitch_key: true,
+            auto_moving: true,
+            mouselook_aim: Some(aim),
+            ..LevelGates::default()
+        };
+        assert!(!level_swim_pitch(&mut p, WaterBand::Surface, &opts, keyed));
+        assert_eq!(
+            commit_pitch(aim, WaterBand::Surface, &opts, false, false),
+            0.0
+        );
+
+        for (band, opts, track, drunk) in [
+            (WaterBand::Clear, opts, false, false),
+            (WaterBand::Submerge, opts, false, false),
+            (WaterBand::Surface, opts, true, false),
+            (WaterBand::Surface, opts, false, true),
+            (
+                WaterBand::Surface,
+                CameraOptions {
+                    dive: false,
+                    ..opts
+                },
+                false,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                commit_pitch(aim, band, &opts, track, drunk),
+                aim,
+                "{band:?} track {track} drunk {drunk} dive {}",
+                opts.dive
+            );
+        }
+        let steep = (-30.0_f32).to_radians();
+        assert_eq!(
+            commit_pitch(steep, WaterBand::Surface, &opts, false, false),
+            steep
+        );
+        assert_eq!(
+            commit_pitch(2.0, WaterBand::Clear, &opts, false, false),
+            super::super::state::MOUSELOOK_PITCH_CLAMP
+        );
+    }
+
+    /// `0x7c4f80` with the rate of `0x7c5c90`: the turn rate, three quarters while moving, held to
+    /// ±π/2.
+    #[test]
+    fn the_pitch_keys_pitch_at_the_turn_rate() {
+        let mut p = Player {
+            pitch_keys: Some(true),
+            ..Default::default()
+        };
+        integrate_pitch_keys(&mut p, 2.0, false, 0.25);
+        assert!((p.mover_pitch - 0.5).abs() < 1e-6);
+        p.pitch_keys = Some(false);
+        integrate_pitch_keys(&mut p, 2.0, true, 0.25);
+        assert!((p.mover_pitch - 0.125).abs() < 1e-6, "{}", p.mover_pitch);
+        p.pitch_keys = Some(true);
+        integrate_pitch_keys(&mut p, 2.0, false, 10.0);
+        assert_eq!(p.mover_pitch, std::f32::consts::FRAC_PI_2);
+        p.pitch_keys = None;
+        integrate_pitch_keys(&mut p, 2.0, false, 10.0);
+        assert_eq!(p.mover_pitch, std::f32::consts::FRAC_PI_2);
+    }
 
     /// `CreatureModelData.collisionHeight × displayScale` for three shipped bodies, as
     /// `benilla_formats`' `collision_height_is_the_m2_collision_box` pins them.
@@ -679,24 +1205,35 @@ mod tests {
     #[test]
     fn the_rest_line_redirects_the_stroke_level_at_full_speed() {
         let free = Vec3::new(0.1, 3.0, 0.2);
-        assert_eq!(cap_redirect(free, 100.0), (free, None));
-        assert_eq!(cap_redirect(free, f32::INFINITY), (free, None));
+        assert_eq!(cap_redirect(free, 100.0, Vec3::X), (free, None));
+        assert_eq!(cap_redirect(free, f32::INFINITY, Vec3::X), (free, None));
         let dive = Vec3::new(1.0, -2.0, 0.0);
-        assert_eq!(cap_redirect(dive, 0.0), (dive, None));
+        assert_eq!(cap_redirect(dive, 0.0, Vec3::X), (dive, None));
 
         let steep = Vec3::new(0.08, 4.72, 0.0); // ~89° aim, forward at swim speed
-        let (vel, pitch) = cap_redirect(steep, 0.0);
+        let (vel, pitch) = cap_redirect(steep, 0.0, Vec3::X);
         assert!((vel.length() - steep.length()).abs() < 1e-4, "speed kept");
         assert_eq!(vel.y, 0.0, "level at the line");
         assert!(vel.x > 4.7, "the whole speed went forward");
         assert_eq!(pitch, Some(0.0), "the presented pitch levels out");
 
         // A partial cap, approaching the line.
-        let (vel2, pitch2) = cap_redirect(steep, 2.0);
+        let (vel2, pitch2) = cap_redirect(steep, 2.0, Vec3::X);
         assert!((vel2.length() - steep.length()).abs() < 1e-4);
         assert_eq!(vel2.y, 2.0);
         let aim = steep.y.atan2(steep.x);
         let eased = pitch2.expect("the cap bit");
         assert!(eased > 0.0 && eased < aim, "between level and the raw aim");
+
+        // Straight up at the pitch clamp: the stroke's level part is f32 noise (`cos(π/2)` is
+        // -4.4e-8, here pointing back along -X); the cap turns it along the heading, forward.
+        let (_, c) = std::f32::consts::FRAC_PI_2.sin_cos();
+        assert!(c < 0.0, "the f32 cosine at the clamp is negative");
+        let up = Vec3::new(c * 4.72, 4.72, 0.0);
+        let (vel3, _) = cap_redirect(up, 0.0, Vec3::X);
+        assert!(
+            vel3.x > 4.7,
+            "forward along the heading at full speed, not backwards"
+        );
     }
 }

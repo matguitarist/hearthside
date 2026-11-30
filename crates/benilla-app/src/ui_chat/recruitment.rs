@@ -1,56 +1,64 @@
 //! The `AUTO_JOIN_GUILD_CHANNEL` cascade (`0x49ea90`), the one place the client joins or leaves
 //! `GuildRecruitment - City` on its own. On AUTO (`[0x843608]`, the default) a guilded player
 //! leaves it (`0x49ee70`) and an unguilded one in a capital joins it (`0x49eb70`), with no
-//! membership check; otherwise a retry waits for the next zone change. Once joined, the zone walk
-//! owns it as it owns Trade. Triggers: `SetGuildRecruitmentMode(1)` and the `PLAYER_GUILDID`
-//! watcher (`0x5e2770`), whose first sight is the player create (`0x5dec1e`). Deviation: no re-run
-//! when a remote player streams in, because the reference's re-run only repeats the join, which
-//! vmangos swallows, or the leave, whose "Not on channel" notice nothing prints.
+//! membership check; otherwise it arms the retry `[0xb6e5e4]`, which the zone walk's tail spends
+//! (`0x49a6a4`-`0x49a6b2`). Once joined, the zone walk owns it as it owns Trade. It runs on the
+//! plan the host resolves as it runs ([`RecruitmentLive`]), where the reference runs it:
+//! `SetGuildRecruitmentMode(1)` inside the verb (`0x49ea7b`), our create's `PostInit` (`0x5dec1e`)
+//! and the `PLAYER_GUILDID` watcher (`0x5e279a`) inside the update packet, each behind the guild
+//! tag ([`crate::field_watch::FieldNotice::RecruitmentCascade`]), and the walk's tail.
+//! Deviation: no re-run when a remote player streams in, because the reference's re-run only
+//! repeats the join, which vmangos swallows, or the leave, whose "Not on channel" notice nothing
+//! prints.
 
 use bevy::prelude::*;
 
-use benilla_ui::script::UiScript;
+use benilla_ui::script::RecruitmentPlan;
 
 use crate::area::AreaTableRes;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
+use crate::net::{ObjectStore, SelfPlayer};
 
-use super::channels::{city_word, ZoneChannelWalk};
+use super::channels::{city_word, AREA_FLAG_CAPITAL};
 use super::edit::ChannelState;
 
-/// vmangos `AREA_FLAG_CAPITAL`, the cascade's capital test (`0x49eb2e`); the walk tests `0x8`,
-/// which marks the same six rows in 1.12 data.
-const AREA_FLAG_CAPITAL: u32 = 0x100;
-
-/// The cascade's own state: whether a run is owed, and the guild id its watcher last saw.
+/// The cascade's retry: the one-shot `[0xb6e5e4]` a run that cannot act arms (`0x49eaf5`,
+/// `0x49eb33`) and the walk's tail spends (`0x49a6ac`), engine state that outlives a reload.
 #[derive(Resource, Default)]
 pub(crate) struct GuildRecruitmentCascade {
-    /// A run is owed: the one-shot `[0xb6e5e4]` and the tail-jump from `0x49ea70` in one flag,
-    /// kept while the cascade cannot act.
     pending: bool,
-    /// The last `PLAYER_GUILDID` seen; `None` makes the first sight a change, the create trigger.
-    last_guild_id: Option<u32>,
 }
 
 impl GuildRecruitmentCascade {
-    /// A trigger fired: `SetGuildRecruitmentMode(1)`, or the watcher.
-    pub(super) fn request(&mut self) {
-        self.pending = true;
-    }
-
-    /// The watcher: note the guild id, and request a run when it moved or is first seen.
-    pub(super) fn observe_guild_id(&mut self, guild_id: u32) -> bool {
-        if self.last_guild_id == Some(guild_id) {
-            return false;
+    /// One run of `0x49ea90`, with the host lent: nothing off AUTO (`0x49ea96`), else the run on
+    /// the plan as it stands, which arms the retry when it cannot act.
+    pub(crate) fn run(&mut self, script: &mut benilla_ui::script::UiScript) {
+        if script.guild_recruitment_mode() == 1 && !script.run_guild_recruitment_cascade() {
+            self.pending = true;
         }
-        self.last_guild_id = Some(guild_id);
-        self.pending = true;
-        true
     }
 
-    /// Session end: forget the owed run and the last guild id.
+    /// The walk's tail (`0x49a6a4`-`0x49a6b2`): a retry armed, by a run or by a
+    /// `SetGuildRecruitmentMode(1)` whose cascade could not act, is cleared and run.
+    pub(crate) fn tail(&mut self, script: &mut benilla_ui::script::UiScript) {
+        let owed = script.take_guild_recruitment_cascade();
+        if std::mem::take(&mut self.pending) || owed {
+            self.run(script);
+        }
+    }
+
+    /// Session end: forget the retry.
     pub(super) fn clear_session(&mut self) {
         self.pending = false;
-        self.last_guild_id = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_for_test(&mut self) {
+        self.pending = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn armed_for_test(&self) -> bool {
+        self.pending
     }
 }
 
@@ -81,103 +89,79 @@ pub(crate) fn cascade(auto: bool, guild_id: u32, in_capital: bool) -> Option<Cas
     })
 }
 
-/// The cascade, chained after the walk: the reference runs it at the walk's tail, on a fresh zone.
-pub(super) fn guild_recruitment_cascade(
-    script: Option<NonSendMut<UiScript>>,
-    mut state: ResMut<GuildRecruitmentCascade>,
-    mut channels: ResMut<ChannelState>,
-    walk: Res<ZoneChannelWalk>,
-    areas: Option<Res<AreaTableRes>>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    commands: Res<NetCommands>,
-) {
-    let Some(mut script) = script else { return };
-    // `SetGuildRecruitmentMode(1)` runs it even when the value did not move (`0x49ea70`).
-    if script.take_guild_recruitment_cascade() {
-        state.request();
-    }
-    // Only while the avatar is streamed: a despawned body has not "left the guild".
-    let Some(guild_id) = self_q.iter().next().map(|s| s.0.player_guild_id()) else {
-        return;
-    };
-    state.observe_guild_id(guild_id);
-    if !state.pending {
-        return;
-    }
+/// The plan `0x49ea90` acts on, the latch taken as AUTO: the verdict, then for an acting verdict
+/// the name, composed against the "City" row whatever the zone (`0x49f140`).
+fn plan(
+    guild_id: u32,
+    channels: &ChannelState,
+    zone: Option<u32>,
+    areas: Option<&AreaTableRes>,
+) -> RecruitmentPlan {
     // Wait for the chat-cache restore, which seats the latch and the mask.
     if channels.zone_mask.is_none() {
-        return;
+        return RecruitmentPlan::Retry;
     }
     // The zone row: unresolvable ⇒ the retry stays armed (`0x49eaf5`).
-    let Some(areas) = areas.as_deref() else {
-        return;
+    let Some(areas) = areas else {
+        return RecruitmentPlan::Retry;
     };
-    let Some(row) = walk.zone_id.and_then(|id| areas.0.get(id)) else {
-        return;
+    let Some(row) = zone.and_then(|id| areas.0.get(id)) else {
+        return RecruitmentPlan::Retry;
     };
-    let auto = script.guild_recruitment_mode() == 1;
-    let verdict = cascade(auto, guild_id, row.flags & AREA_FLAG_CAPITAL != 0);
-    let Some(action) = verdict else {
-        state.pending = false; // STANDARD: nothing, not even the retry
-        return;
-    };
-    if action == Cascade::Deferred {
-        return; // `0x49eb33`: the retry stays armed
+    let action = cascade(true, guild_id, row.flags & AREA_FLAG_CAPITAL != 0);
+    if action == Some(Cascade::Deferred) {
+        return RecruitmentPlan::Retry; // `0x49eb33`: the retry stays armed
     }
-    // The name is composed against the "City" row whatever the zone (`0x49f140`); with no row or
-    // city word the run is consumed, not retried.
+    // With no row or city word there is no name to send; the run is consumed, not retried.
     let target = channels
         .channels
         .rows()
         .iter()
         .find(|r| r.is_guild_recruitment())
-        .cloned()
         .and_then(|row| {
-            let name = row.joinable_name("", city_word(&areas.0)?);
-            Some((row, name))
+            let city = city_word(&areas.0).filter(|w| !w.is_empty())?;
+            Some((row, row.joinable_name(city)))
         });
     let Some((row, name)) = target else {
-        state.pending = false;
-        return;
+        return RecruitmentPlan::Unnamed;
     };
     match action {
-        Cascade::Leave => {
-            info!("chat: guild recruitment cascade — guilded, leaving {name:?}");
-            cascade_leave(&mut channels, &commands, name);
-        }
-        Cascade::Join => {
-            info!("chat: guild recruitment cascade — unguilded in a capital, joining {name:?}");
-            // `0x49eb70`: the slot (`0x49b980`, by name), window 1's list, then the send, always.
-            match channels.claim_slot(&name) {
-                Some(n) => {
-                    debug!("chat: {name:?} registered as slot {n}");
-                    script.set_joined_channels(channels.names());
-                }
-                None => warn!(
-                    "chat: no free slot for {name:?} — all {} are taken",
-                    super::edit::MAX_CHANNELS
-                ),
-            }
-            script.register_chat_window_channel(0, &row.shortcut, row.id);
-            let _ = commands.0.send(ClientCommand::JoinChannel {
-                name,
-                password: String::new(),
-            });
-        }
-        Cascade::Deferred => {}
+        Some(Cascade::Leave) => RecruitmentPlan::Leave(name),
+        _ => RecruitmentPlan::Join {
+            name,
+            shortcut: row.shortcut.clone(),
+            id: row.id,
+        },
     }
-    // Both acting arms fire it (`0x49eb21`, `0x49eb5f`); chat frames re-read channels on it.
-    script.fire_event("UPDATE_CHAT_WINDOWS", vec![]);
-    state.pending = false;
 }
 
-/// Leave by the full name (`0x49ee70`): the packet and the mask bit (`0x49f10a`/`0x49f11a`). No
-/// window loses its entry: the strip matches that name verbatim (`0x49f017`), which none holds.
-fn cascade_leave(channels: &mut ChannelState, commands: &NetCommands, name: String) {
-    let _ = commands
-        .0
-        .send(ClientCommand::LeaveChannel { name: name.clone() });
-    channels.note_zone_channel_left(&name);
+/// The cascade's reads as it runs, the host's half of [`benilla_ui::script::RecruitmentPlanQuery`]:
+/// our guild id (`0x49eb01`), the zone row (`0x49ead7`) and the channels, as they stand. Absent in
+/// a harness without chat.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct RecruitmentLive<'w, 's> {
+    me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    channels: Option<Res<'w, ChannelState>>,
+    committed: Option<Res<'w, crate::area::CommittedZone>>,
+    areas: Option<Res<'w, AreaTableRes>>,
+}
+
+impl crate::script_calls::live::LiveFamily for RecruitmentLive<'_, '_> {
+    fn answer(&mut self, ask: &mut benilla_ui::script::live::LiveAsk<'_>) -> bool {
+        ask.answer(|_: &benilla_ui::script::RecruitmentPlanQuery| {
+            let (channels, committed) = (self.channels.as_deref()?, self.committed.as_deref()?);
+            // With no player object the cascade returns owing nothing (`0x49eac3`).
+            Some(match self.me.iter().next() {
+                Some(store) => plan(
+                    store.0.player_guild_id(),
+                    channels,
+                    committed.0,
+                    self.areas.as_deref(),
+                ),
+                None => RecruitmentPlan::NoPlayer,
+            })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -203,8 +187,11 @@ mod tests {
         assert_eq!(cascade(true, 0, false), Some(Cascade::Deferred));
     }
 
+    /// The cascade's leave (`0x49eb17` → `0x49ee70`) clears the mask bit (`0x49f10a`), sends, and
+    /// strips no window: the strip matches the full name verbatim (`0x49f017`), which none holds.
     #[test]
     fn the_cascades_leave_keeps_the_windows_entry() {
+        use benilla_ui::script::UiScript;
         const GUILD_RECRUITMENT: u32 = 25;
         let mut script = UiScript::new().expect("a VM");
         assert!(script.register_chat_window_channel(0, "GuildRecruitment", GUILD_RECRUITMENT));
@@ -220,17 +207,24 @@ mod tests {
             zone_mask: Some(1 << (GUILD_RECRUITMENT - 1)),
             ..Default::default()
         };
-        channels.claim_slot("GuildRecruitment - City");
+        channels.claim_slot("GuildRecruitment - City", GUILD_RECRUITMENT);
         let (tx, rx) = crossbeam_channel::unbounded();
 
-        cascade_leave(
+        let packet = super::super::input::apply_channel_command(
+            benilla_ui::script::ChannelCommand::Leave {
+                name: "GuildRecruitment - City".into(),
+            },
             &mut channels,
-            &NetCommands(tx),
-            "GuildRecruitment - City".into(),
+            &mut script,
+            &super::super::ChatLog::default(),
+            &mut |_, key| panic!("a leave refuses nothing: {key}"),
         );
+        if let Some(packet) = packet {
+            let _ = tx.send(packet);
+        }
 
         assert!(
-            matches!(rx.try_recv(), Ok(ClientCommand::LeaveChannel { name }) if name == "GuildRecruitment - City"),
+            matches!(rx.try_recv(), Ok(crate::net::ClientCommand::LeaveChannel { name }) if name == "GuildRecruitment - City"),
             "the CMSG_LEAVE_CHANNEL goes out"
         );
         assert_eq!(channels.zone_mask, Some(0), "the mask bit clears");
@@ -239,21 +233,10 @@ mod tests {
             vec![("GuildRecruitment".to_string(), GUILD_RECRUITMENT)],
             "window 1 still carries the entry the join registered"
         );
-    }
-
-    #[test]
-    fn the_watcher_fires_on_first_sight_and_on_change() {
-        let mut c = GuildRecruitmentCascade::default();
-        assert!(!c.pending);
-        assert!(c.observe_guild_id(0), "first sight, even of 'no guild'");
-        assert!(c.pending);
-        c.pending = false;
-        assert!(!c.observe_guild_id(0), "unchanged");
-        assert!(!c.pending);
-        assert!(c.observe_guild_id(42), "joined a guild");
-        assert!(c.pending);
-        c.clear_session();
-        assert!(!c.pending);
-        assert!(c.observe_guild_id(42), "a new session sees it fresh");
+        assert_eq!(
+            script.guild_recruitment_mode(),
+            1,
+            "the cascade passes no reset flag"
+        );
     }
 }

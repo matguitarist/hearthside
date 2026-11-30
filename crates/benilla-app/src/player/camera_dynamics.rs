@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use super::camera_channel::{Arm, SmoothChannel, CHANNEL_EPS};
+use super::camera_channel::{Arm, Armed, SmoothChannel, CHANNEL_EPS};
 
 /// `cameraPivotDXMax` default (`[0xbe0f30]`): the yaw per motion event a vertical drag stays under.
 pub(crate) const PIVOT_DX_MAX_DEFAULT: f32 = 0.05;
@@ -57,15 +57,29 @@ pub(crate) struct CameraOptions {
     /// admits the pivot floor and cap block (`0x50e629`, [`super::camera_water`]). Neither works
     /// alone: that block lifts the sweep origin to `surface + 2/9`, clear of the solid waterline.
     pub(crate) water_collision: bool,
+    /// `cameraDive`: the swim levelling's and the facing commit's switch (`0x50ebc9`-`0x50ebd2`,
+    /// `0x510490`-`0x51049b`, [`super::swim::level_swim_pitch`], [`super::swim::commit_pitch`]).
+    pub(crate) dive: bool,
+    /// `cameraSurfacePitch`, degrees: below 0 the submerged band levels a swimmer.
+    pub(crate) surface_pitch: f32,
+    /// `cameraSubmergePitch`, degrees: above 0 the surface band levels a swimmer.
+    pub(crate) submerge_pitch: f32,
 }
 
-/// Applies a camera option CVar change. The numeric rows take any value, where the reference's
-/// `0x50b330` refuses an out-of-range smooth speed, tilt time or bob frequency.
-pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut opts: ResMut<CameraOptions>) {
+/// Applies a camera option CVar change. An out-of-range smooth speed, tilt time or bob rate never
+/// arrives: the registry refuses it as the reference's `0x50b330` does
+/// ([`benilla_ui::script::CvarCheck`]), and a saved one stands without firing.
+pub(crate) fn on_cvar(
+    ev: &crate::cvars::CvarChanged,
+    mut opts: bevy::prelude::Mut<'_, CameraOptions>,
+) {
     let v = ev.num();
     match ev.key().as_str() {
         "camerapivot" => opts.pivot = v != 0.0,
         "camerawatercollision" => opts.water_collision = v != 0.0,
+        "cameradive" => opts.dive = v != 0.0,
+        "camerasurfacepitch" => opts.surface_pitch = v,
+        "camerasubmergepitch" => opts.submerge_pitch = v,
         "camerapivotdxmax" => opts.pivot_dx_max = v,
         "camerapivotdymin" => opts.pivot_dy_min = v,
         "cameratargetsmoothspeed" => opts.target_smooth_speed = v,
@@ -87,6 +101,9 @@ impl Default for CameraOptions {
         Self {
             pivot: true,
             water_collision: true,
+            dive: true,
+            surface_pitch: 0.0,
+            submerge_pitch: 18.0,
             pivot_dx_max: PIVOT_DX_MAX_DEFAULT,
             pivot_dy_min: PIVOT_DY_MIN_DEFAULT,
             target_smooth_speed: TARGET_SMOOTH_SPEED_DEFAULT,
@@ -157,8 +174,8 @@ use crate::creature_anim::move_flags as mf;
 /// seated from the unbiased pitch (`0x50ee32`-`0x50ee58`); the body's aim is the sum (`0x5103e0`).
 ///
 /// The release's `0x511010` holds the bias while the Track latch is up and tracking is Never, or
-/// a move-type-0 click-to-move order is in flight (`[0xc4d888]`); benilla has no click-to-move,
-/// so only the first is built.
+/// the auto-move mode (`[0xc4d888]`) is 0, keep facing the target; benilla has no mode 0, so
+/// only the first is built.
 pub(super) struct SmartPivot {
     /// The bias channel `[cam+0x104]`; its armed bit is the reference's `[cam+0x90] & 0x8000000`.
     bias: SmoothChannel,
@@ -247,6 +264,44 @@ impl SmartPivot {
     fn release(&mut self, cfg: &CameraOptions) {
         self.bias
             .arm(&Arm::at(0.0, cfg.target_smooth_speed.to_radians()));
+    }
+
+    /// A view's stop of the channel: the target takes the live value (`0x512f54`), no flight.
+    pub(super) fn stop(&mut self) {
+        let live = self.bias();
+        self.bias.snap(live);
+    }
+
+    /// A timed view's arm of the bias home, delay 0 and factor 1 (`0x5131cc` → `0x512a50`), `rate`
+    /// in degrees a second: the duration armed, `None` already home.
+    pub(super) fn arm_view(&mut self, rate: f32) -> Option<f32> {
+        self.stop();
+        match self.bias.arm(&Arm::at(0.0, rate.to_radians())) {
+            Armed::Started => self.bias.duration(),
+            Armed::Already | Armed::AtRest => None,
+        }
+    }
+
+    /// A timed view's shared duration (`0x5132ab`).
+    pub(super) fn set_duration(&mut self, duration: f32) {
+        self.bias.set_duration(duration);
+    }
+
+    /// A bias on its way home, for a test of what stops it.
+    #[cfg(test)]
+    pub(super) fn ease_for_test(&mut self) {
+        self.bias.snap(0.5);
+        self.arm_view(90.0);
+    }
+
+    #[cfg(test)]
+    pub(super) fn easing_for_test(&self) -> bool {
+        self.bias.in_flight()
+    }
+
+    /// An instant view's bias: 0, live and target (`0x51310b`, `0x513111`).
+    pub(super) fn home(&mut self) {
+        self.bias.snap(0.0);
     }
 }
 
@@ -569,6 +624,25 @@ mod tests {
             move_flags: if translating { mf::FORWARD } else { 0 },
             ..SubjectState::default()
         }
+    }
+
+    /// A timed view arms the bias home like any channel (`0x5131cc` → `0x512a50`), at rest
+    /// answering none (`0x512a50` returns 0); an instant one writes 0 (`0x51310b`).
+    #[test]
+    fn a_view_takes_the_bias_home() {
+        let mut pivot = SmartPivot::default();
+        assert_eq!(pivot.arm_view(90.0), None, "already home");
+        pivot.bias.snap(0.5);
+        let armed = pivot.arm_view(90.0).expect("armed");
+        assert!((armed - 0.5 / 90f32.to_radians()).abs() < 1e-5, "{armed}");
+        pivot.set_duration(1.0);
+        pivot.bias.advance(0.5);
+        assert!((pivot.bias() - 0.25).abs() < 1e-5, "the shared time rules");
+        pivot.bias.advance(0.6);
+        assert_eq!(pivot.bias(), 0.0);
+        pivot.bias.snap(0.5);
+        pivot.home();
+        assert_eq!(pivot.bias(), 0.0);
     }
 
     /// The gate `0x510690`: each conjunct removed alone from a case that pivots.

@@ -13,16 +13,26 @@ anyhow.workspace = true
 clap.workspace = true
 benilla-srp = { path = "../benilla-srp" }
 flate2 = "1.0"
+<<<<<<< HEAD
 # The transport seam's reads are `async` so the browser body can suspend on the JS event loop; the
 # native sequencer drives the very same futures to completion with `block_on` on its own thread.
 futures-lite = "2.6.1"
+=======
+# The logon's draw among a realmlist's addresses.
+rand = "0.8.6"
+>>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
 sha1.workspace = true
 # Derives `SessionEventKind`, `SessionEvent`'s fieldless twin that the handler table keys on.
 strum = { version = "0.26", features = ["derive"] }
 
+# The logon challenge's time-zone bias on unix, `localtime_r`'s.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # The SRP probe example re-derives the handshake by hand, to vary what `benilla-srp` fixes.
 num-bigint = "0.4.6"
+<<<<<<< HEAD
 rand = "0.8.6"
 
 # The browser body of the transport seam (`src/transport/web.rs`) — the page's WebSocket, the timer
@@ -44,3 +54,5 @@ web-sys = { version = "0.3.99", features = [
     "WebSocket",
     "Window",
 ] }
+=======
+>>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656

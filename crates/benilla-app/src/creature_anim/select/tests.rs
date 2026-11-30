@@ -16,6 +16,7 @@ fn clip(anim_id: u16, move_speed: f32) -> AnimClip {
         anim_id,
         seq_index: 0,
         node: AnimationNodeIndex::new(0),
+        blend_node: None,
         looping: true,
         duration: 1.0,
         move_speed,
@@ -28,6 +29,7 @@ fn clip(anim_id: u16, move_speed: f32) -> AnimClip {
         arm_nodes: None,
         upper_node: None,
         frequency: 0,
+        variation_next: None,
         replay: (0, 0),
         poses_bones: true,
     }
@@ -480,9 +482,8 @@ fn ranged_load_idle_selects_by_weapon_and_ranks_below_ready() {
 }
 
 /// `0x5fd460` claims the drawn ranged idle ([`ranged_idle_gate`]) on the ranged sheath
-/// (`cmp [+0xd40],2`) and the local auto-repeat bit `0x200` (`test ah,0x2`) alone. The any-caster
-/// hold `0x400` is tested only by `0x5fc3f0`'s Hold sustain: one Serpent Sting sets it and no
-/// volley end clears it, so admitting it would leave a shooter aiming.
+/// (`cmp [+0xd40],2`) and the local auto-repeat bit `0x200` (`test ah,0x2`) alone. The precast
+/// bit `0x400` is tested only by `0x5fc3f0`'s Hold sustain.
 #[test]
 fn the_ranged_idle_is_entered_by_the_auto_repeat_bit_and_the_ranged_sheath_alone() {
     assert!(ranged_idle_gate(true, Some(2)));
@@ -916,6 +917,7 @@ fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
     use std::time::Duration;
     let spline = |grounded| crate::net::Spline {
         deck: None,
+        final_facing: benilla_protocol::MonsterMoveFacing::None,
         points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
         start: Instant::now(),
         duration: Duration::from_secs(10),
@@ -926,11 +928,11 @@ fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
     // Self leg: the live spline says flying, not the stored state, as the client reads the
     // spline flags at select time.
     let m = moving_forward(32.0);
-    assert!(unify(Some(&m), None, Some(&spline(false)), false, None).flying);
-    assert!(!unify(Some(&m), None, Some(&spline(true)), false, None).flying);
-    assert!(!unify(Some(&m), None, None, false, None).flying);
+    assert!(unify(Some(&m), None, Some(&spline(false)), false, None, None).flying);
+    assert!(!unify(Some(&m), None, Some(&spline(true)), false, None, None).flying);
+    assert!(!unify(Some(&m), None, None, false, None, None).flying);
     // Spline leg (a remote taxi): flying, FORWARD and a speed.
-    let v = unify(None, None, Some(&spline(false)), false, None);
+    let v = unify(None, None, Some(&spline(false)), false, None, None);
     assert!(v.flying && v.flags & move_flags::FORWARD != 0 && v.speed > 0.0);
 }
 
@@ -947,12 +949,13 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
     let walking = UnitMoveModes(move_flags::WALK_MODE);
 
     // Creature leg: a standing NPC the server rooted.
-    let v = unify(None, None, None, false, Some(&rooted));
+    let v = unify(None, None, None, false, Some(&rooted), None);
     assert_eq!(v.flags & move_flags::ROOT, move_flags::ROOT);
 
     // Creature leg on a path: the granted bit rides alongside the spline's own FORWARD.
     let spline = crate::net::Spline {
         deck: None,
+        final_facing: benilla_protocol::MonsterMoveFacing::None,
         points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
         start: Instant::now(),
         duration: Duration::from_secs(10),
@@ -960,7 +963,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         grounded: true,
         run_mode: true,
     };
-    let v = unify(None, None, Some(&spline), false, Some(&walking));
+    let v = unify(None, None, Some(&spline), false, Some(&walking), None);
     assert_eq!(
         v.flags,
         move_flags::WALK_MODE | move_flags::FORWARD,
@@ -977,18 +980,19 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         speed: 7.0,
         vertical_velocity: 0.0,
         jump_xy_vel: [0.0; 2],
-        fall_start_z: None,
+        fall_start: None,
         relay: Default::default(),
         last_apply_ms: 0.0,
         last_apply_pos: [0.0; 3],
+        fired_at_ms: None,
     };
-    let v = unify(None, Some(&rm), None, false, Some(&walking));
+    let v = unify(None, Some(&rm), None, false, Some(&walking), None);
     assert_eq!(v.flags, move_flags::FORWARD | move_flags::WALK_MODE);
 
     // Self leg: untouched.
     let m = moving_forward(32.0);
     assert_eq!(
-        unify(Some(&m), None, None, false, Some(&rooted)).flags,
+        unify(Some(&m), None, None, false, Some(&rooted), None).flags,
         m.flags,
         "our own mover's modes are the ack'd family's; this word is the controller's"
     );
@@ -1095,4 +1099,73 @@ fn the_prowl_idle_is_the_lowest_priority_stand() {
 fn the_prowl_creep_is_not_rate_scaled() {
     assert_eq!(playback_rate(&clip(STEALTH_WALK, 2.5), 7.0, 1.0), 1.0);
     assert_ne!(playback_rate(&clip(4, 2.5), 7.0, 1.0), 1.0);
+}
+
+#[test]
+fn the_demotion_drop_pairs_swings_and_ready_stances_with_stand_and_their_kin() {
+    // Swing or ready stance over Stand or a ready stance (`0x5feb05`-`0x5feb24`).
+    assert!(demotion_drops(16, 0) && demotion_drops(28, 0) && demotion_drops(16, 26));
+    assert!(
+        !demotion_drops(16, 51),
+        "a spell-ready request over a swing plays"
+    );
+    assert!(!demotion_drops(16, 17), "another swing plays");
+    // Cast or spell-ready stance over Stand or a spell-ready stance (`0x5feb26`-`0x5feb4b`).
+    assert!(demotion_drops(53, 0) && demotion_drops(51, 0) && demotion_drops(53, 52));
+    assert!(!demotion_drops(53, 28), "a ready stance over a cast plays");
+    // Neither: a run, an emote, Stand over Stand's neighbours.
+    assert!(!demotion_drops(5, 0) && !demotion_drops(68, 0) && !demotion_drops(0, 28));
+}
+
+/// An idle unit's fall reads as the reference's arc: FALLING from the start (`0x7c61f0`),
+/// FALLING_FAR once the clock passes 500 ms (`0x633240`) unless under feather fall, and a downward
+/// speed that freezes the gait (`0x5fd8e8`).
+#[test]
+fn an_idle_fall_raises_falling_then_falling_far() {
+    let rm = |flags: u32| crate::net::RemoteMotion {
+        wow_pos: [0.0; 3],
+        pending: std::collections::VecDeque::new(),
+        orientation: 0.0,
+        flags,
+        pitch: 0.0,
+        speed: 0.0,
+        vertical_velocity: 0.0,
+        jump_xy_vel: [0.0; 2],
+        fall_start: None,
+        relay: Default::default(),
+        last_apply_ms: 0.0,
+        last_apply_pos: [0.0; 3],
+        fired_at_ms: None,
+    };
+    let standing = rm(0);
+    let v = unify(None, Some(&standing), None, false, None, None);
+    assert_eq!(v.flags & move_flags::FALLING, 0, "no fall, no bit");
+    let v = unify(None, Some(&standing), None, false, None, Some(100));
+    assert_eq!(
+        v.flags & (move_flags::FALLING | move_flags::FALLING_FAR),
+        move_flags::FALLING
+    );
+    assert!(v.vertical_speed < 0.0, "falling: {}", v.vertical_speed);
+    assert_eq!(
+        current_special(&v, false),
+        None,
+        "a short drop plays no Fall"
+    );
+    let v = unify(None, Some(&standing), None, false, None, Some(500));
+    assert_ne!(
+        v.flags & move_flags::FALLING_FAR,
+        0,
+        "500 ms latches FALLING_FAR"
+    );
+    assert_eq!(current_special(&v, false), Some(Special::Fall));
+    let feather = rm(move_flags::SAFE_FALL);
+    let v = unify(None, Some(&feather), None, false, None, Some(900));
+    assert_eq!(
+        v.flags & move_flags::FALLING_FAR,
+        0,
+        "not under feather fall"
+    );
+    // No mover at all: the fall still reads.
+    let v = unify(None, None, None, false, None, Some(600));
+    assert_ne!(v.flags & move_flags::FALLING_FAR, 0);
 }

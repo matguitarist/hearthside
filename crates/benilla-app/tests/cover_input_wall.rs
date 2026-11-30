@@ -30,6 +30,8 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("MouseMotion", Swallowed),
     ("MouseWheel", Swallowed),
     ("CursorMoved", Swallowed),
+    // The stream the input records are read from, in the window's order.
+    ("WindowEvent", Swallowed),
     ("AccumulatedMouseMotion", Swallowed),
     ("AccumulatedMouseScroll", Swallowed),
     // The pointer position is a field, not a message; the cover blanks it.
@@ -119,17 +121,23 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("MouseButton", Plumbing),
     ("MouseScrollUnit", Plumbing),
     ("NativeKey", Plumbing),
+    ("NativeKeyCode", Plumbing),
+    ("ACCESS_KIT_ADAPTERS", Plumbing),
     ("ExitCondition", Plumbing),
     ("Monitor", Plumbing),
     ("MonitorSelection", Plumbing),
     ("PresentMode", Plumbing),
     ("PrimaryWindow", Plumbing),
     ("RawHandleWrapper", Plumbing),
+    ("VideoMode", Plumbing),
     ("Window", Plumbing),
+    ("WindowCreated", Plumbing),
     ("WindowLevel", Plumbing),
     ("WindowMode", Plumbing),
     ("WindowPlugin", Plumbing),
     ("WindowPosition", Plumbing),
+    // A render or screenshot target naming a window.
+    ("WindowRef", Plumbing),
     ("WindowResolution", Plumbing),
 ];
 

@@ -1,6 +1,7 @@
 //! Deterministic capture mode: with `$WOW_CAPTURE=<scenario>` the app boots server-less, pins the
 //! game clock and the camera to a named viewpoint, waits for the rendered image to stop changing,
-//! writes one PNG of the primary window to `$WOW_CAPTURE_OUT` and exits. `tools/visual.sh`
+//! writes one PNG of the frame to `$WOW_CAPTURE_OUT` and exits. The frame renders into an
+//! image, not the window ([`offscreen`]), so a covered window captures too. `scripts/visual.sh`
 //! drives it and `benilla-visual` diffs the shots against baselines.
 //!
 //! Captures are rendered game art: they live under the gitignored `target/visual/`.
@@ -30,9 +31,8 @@
 //! fixture ([`scenarios::ui_opted_in`]); `WOW_CAPTURE_UI=1` paints the UI over a world scenario,
 //! whose baselines are UI-free by default. `WOW_CAPTURE=list` prints the scenario names.
 
-use bevy::platform::time::Instant;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Capturing, Screenshot, ScreenshotCaptured};
@@ -46,9 +46,12 @@ use benilla_world::schedule::WorldStage;
 use benilla_world::terrain_stream::WorldLoadProgress;
 use benilla_world::view::WorldCamera;
 
+mod create_stage;
 mod depth_probe;
 mod fixtures;
+mod glue_press;
 mod live_shot;
+mod offscreen;
 mod phase_probe;
 mod pick_probe;
 mod probe_auction;
@@ -112,13 +115,15 @@ pub(crate) use probe_vendor_swap::ProbeVendorSwapPlugin;
 pub(crate) use probes::{
     fx_draw_census_plugin, DressCensusPlugin, EntityCensusPlugin, GroundCensusPlugin,
     JitterMeterPlugin, LiftCensusPlugin, LiveFpsPlugin, NodeProbePlugin, ParticleCensusPlugin,
-    ProbeChatPlugin, ProbeClock, ProbeDragPlugin, ProbeExitPlugin, ProbeFocusPlugin,
-    ProbeHoverPlugin, ProbeKeyPlugin, ProbeLuaPlugin, ProbeResizePlugin, RevealAuditPlugin,
-    SchedCensusPlugin, StallPlugin, TrailCensusPlugin, UnitVisualsPlugin,
+    ProbeChatPlugin, ProbeClickPlugin, ProbeClock, ProbeDragPlugin, ProbeExitPlugin,
+    ProbeFocusPlugin, ProbeGlueLuaPlugin, ProbeHoverPlugin, ProbeKeyPlugin, ProbeLuaPlugin,
+    ProbeResizePlugin, RevealAuditPlugin, SchedCensusPlugin, StallPlugin, TrailCensusPlugin,
+    UnitVisualsPlugin,
 };
 pub(crate) use scenarios::ui_opted_in;
-use scenarios::GlueScreen;
-use scenarios::{Scenario, SubjectKind, UiFixture, GLUE_SCENARIOS, GROUND_EYE, SCENARIOS};
+use scenarios::{
+    Scenario, SubjectKind, TrainerList, UiFixture, GLUE_SCENARIOS, GROUND_EYE, SCENARIOS,
+};
 
 pub(crate) mod fxview;
 // The scripted aim, swim-pitch and camera-rig drivers order themselves before `player::control`:
@@ -133,27 +138,23 @@ pub(crate) use probe_look::ProbeLookPlugin;
 pub(crate) use probe_pitch::ProbePitchPlugin;
 
 /// The screen a capture starts on, the dev arm of [`crate::run_mode::start_state`]: a glue capture
-/// boots onto its screen, any other capture straight in-world, no capture the login screen.
+/// boots onto the login screen, from which it presses its own screen up, any other capture
+/// straight in-world, no capture the login screen.
 ///
 /// One of three readers of `$WOW_CAPTURE`, with `run_mode` and `dev_state::deterministic_run`,
 /// one per layer and sharing no symbol: keep them in step.
-pub(crate) fn start_state() -> crate::char_select::ClientState {
-    match glue_screen() {
-        Some(GlueScreen::CharCreate) => crate::char_select::ClientState::CharCreate,
-        Some(GlueScreen::Login | GlueScreen::RealmList) => crate::char_select::ClientState::Login,
-        None if crate::run_mode::scenario_active() => crate::char_select::ClientState::InWorld,
-        None => crate::char_select::ClientState::Login,
+pub(crate) fn start_state() -> crate::client_state::ClientState {
+    if glue_capture() || !crate::run_mode::scenario_active() {
+        crate::client_state::ClientState::Login
+    } else {
+        crate::client_state::ClientState::InWorld
     }
 }
 
-/// The glue screen `$WOW_CAPTURE` names, if any; read before the plugins build, since it decides
-/// the start screen.
-fn glue_screen() -> Option<GlueScreen> {
-    let name = std::env::var("WOW_CAPTURE").ok()?;
-    GLUE_SCENARIOS
-        .iter()
-        .find(|g| g.name == name)
-        .map(|g| g.screen)
+/// `$WOW_CAPTURE` names a glue scenario; read before the plugins build, since it decides the start
+/// screen.
+fn glue_capture() -> bool {
+    std::env::var("WOW_CAPTURE").is_ok_and(|name| GLUE_SCENARIOS.iter().any(|g| g.name == name))
 }
 
 /// The `fxview` effect viewer: spawn one effect or missile model through the game's own
@@ -230,7 +231,7 @@ pub(crate) const FXVIEW_POS: [f32; 3] = [-8960.0, -145.0, 90.0];
 /// camera pivot, so a `.go xyz` off the debug panel frames what a player there saw.
 const VISTA_EYE_HEIGHT: f32 = 2.0;
 
-/// Print the baseline scenario names, one per line, for `WOW_CAPTURE=list`; `tools/visual.sh`
+/// Print the baseline scenario names, one per line, for `WOW_CAPTURE=list`; `scripts/visual.sh`
 /// reads its sweep from this. On-demand fixtures are not listed.
 pub(crate) fn print_scenario_names() {
     for s in SCENARIOS {
@@ -339,6 +340,29 @@ enum Phase {
     Done(u32),
 }
 
+/// A UI capture's stance bar, once: the demo's stances among the known spells, which the bar's
+/// getters read its list off (`crate::ui_shapeshift`), each entry off the VM copy the demo feed
+/// seeds while no player is held. The spellbook fixture's book is its own known spells, so it
+/// lists none.
+fn seed_demo_forms(
+    ctx: Res<CaptureCtx>,
+    actions: Option<ResMut<crate::ui_action::PlayerActions>>,
+    mut done: Local<bool>,
+) {
+    let Some(fixture) = ctx.scenario.and_then(|s| s.ui) else {
+        return;
+    };
+    let Some(mut actions) = actions.filter(|_| !*done) else {
+        return;
+    };
+    *done = true;
+    if fixture != UiFixture::SpellBook {
+        actions.spells.extend(crate::ui_script::DEMO_STANCES);
+        // The stored form list, as their learns leave it: the stances are in bar order already.
+        actions.forms.extend(crate::ui_script::DEMO_STANCES);
+    }
+}
+
 #[derive(Resource)]
 struct CaptureCtx {
     /// The in-world viewpoint; `None` for a glue-screen capture, which has no world.
@@ -369,6 +393,9 @@ struct CaptureCtx {
     frames: u32,
     /// The deadline already fired; `AppExit` is written and no phase advances again.
     bailed: bool,
+    /// The settled image was all black: the shot is still written, to look at, and the run exits
+    /// nonzero, since a lane that renders nothing raises no other error.
+    empty: bool,
 }
 
 /// `$WOW_RESIZE=WxH`: resize the window (logical px) once the image first settles, then settle
@@ -418,14 +445,10 @@ impl Plugin for CapturePlugin {
         let name = std::env::var("WOW_CAPTURE").unwrap_or_default();
         // A glue capture has no map, viewpoint or fixture; only the shutter is shared.
         let glue = GLUE_SCENARIOS.iter().find(|g| g.name == name).copied();
-        if let Some(g) = glue {
-            // The preview pick rides `WOW_CHARCREATE_PICK`, and a pick already in the environment
-            // wins, so one scenario photographs every race's stage.
-            if let Some((race, sex, class)) = g.pick {
-                if std::env::var_os("WOW_CHARCREATE_PICK").is_none() {
-                    std::env::set_var("WOW_CHARCREATE_PICK", format!("{race},{sex},{class}"));
-                }
-            }
+        // A pick in the environment wins over the scenario's, so one scenario photographs every
+        // race's stage.
+        if let Some(pick) = glue.and_then(|g| g.pick) {
+            app.insert_resource(create_stage::CreatePick::resolve(pick));
         }
         // `fxview`, `waterfx`, `vista` and `name-close` are built from knobs, not the tables, and
         // are never in the golden sweep.
@@ -645,6 +668,16 @@ impl Plugin for CapturePlugin {
                 std::process::exit(2);
             }
         }
+        // `Phase::Done` judges the save by the file being there, so an earlier run's file at
+        // the same path goes first, or a save that never lands would pass on it.
+        match std::fs::remove_file(&out) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                eprintln!("capture: cannot remove the previous {out}: {e}");
+                std::process::exit(2);
+            }
+        }
         let probe_frames = std::env::var("WOW_FPS_PROBE")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -653,6 +686,9 @@ impl Plugin for CapturePlugin {
         // sample, or it would measure a constant 16.67 ms ([`CaptureCtx::frozen_clock`]).
         app.insert_resource(TimeUpdateStrategy::ManualDuration(CAPTURE_FRAME_DT))
             .add_systems(Startup, hold_clock);
+        if probe_frames == 0 {
+            app.add_plugins(offscreen::OffscreenFramePlugin);
+        }
         app.insert_resource(CaptureMode)
             .init_resource::<FrameWatch>()
             .insert_resource(CaptureCtx {
@@ -670,13 +706,38 @@ impl Plugin for CapturePlugin {
                 deadline: capture_deadline(),
                 frames: 0,
                 bailed: false,
+                empty: false,
             })
             .add_systems(Update, pin_scene.in_set(WorldStage::Present))
             // Before `UnitFeed`: the seed stands in for wire data live play delivers on earlier
             // frames, so the same frame's feeds and the one-shot `MERCHANT_SHOW` paint must see it.
-            .add_systems(Update, seed_ui_fixture.before(crate::ui_unit::UnitFeed))
-            .add_systems(Update, realm_list::seed_realm_list)
+            .add_systems(
+                Update,
+                (seed_demo_forms, seed_ui_fixture)
+                    .chain()
+                    .before(crate::ui_unit::UnitFeed),
+            )
+            .add_systems(
+                Update,
+                (
+                    accept_agreements,
+                    realm_list::seed_realm_list,
+                    create_stage::seed_create_stage,
+                )
+                    .chain(),
+            )
             .add_systems(Last, drive_capture);
+    }
+}
+
+/// A glue capture photographs the account form, not a fresh state folder's user agreements: each
+/// one the login screen holds up is accepted as a player accepts it.
+fn accept_agreements(ctx: Res<CaptureCtx>, stock: crate::ui_script::glue::StockGlueProbe) {
+    if ctx.scenario.is_some() {
+        return;
+    }
+    if let Some(vm) = Some(stock.vm()).filter(|vm| vm.frame_visible("TOSFrame")) {
+        glue_press::press_accept_agreements(vm);
     }
 }
 
@@ -842,6 +903,7 @@ fn drive_capture(
                             "capture: settled image is EMPTY — every color channel is zero; the \
                              scene rendered nothing"
                         );
+                        ctx.empty = true;
                     }
                 }
             }
@@ -1017,8 +1079,14 @@ fn drive_capture(
         Phase::Done(n) => {
             if n + 1 >= EXIT_GRACE_FRAMES {
                 // Exit on what is on disk: a save that timed out without a file is a failed
-                // capture, so `tools/visual.sh`'s `set -e` stops the sweep at it.
-                if Path::new(&ctx.out).is_file() {
+                // capture, so `scripts/visual.sh`'s `set -e` stops the sweep at it.
+                if ctx.empty {
+                    error!(
+                        "capture: FAILED — the image is empty (saved {}); exiting nonzero",
+                        ctx.out
+                    );
+                    exit.write(AppExit::error());
+                } else if Path::new(&ctx.out).is_file() {
                     info!("capture: saved {}, exiting", ctx.out);
                     exit.write(AppExit::Success);
                 } else {
@@ -1048,6 +1116,206 @@ fn drive_capture(
             (false, true) => clock.unpause(),
             (true, false) => clock.pause(),
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+    use bevy::prelude::*;
+
+    /// A capture run's systems initialize in the client's own world, so a parameter that overlaps
+    /// the VM turn's call host fails here and not at the first capture's schedule build.
+    #[test]
+    fn every_capture_system_initializes_in_the_client() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = EnvGuard::set("WOW_CAPTURE", "ui-trainer");
+        let mut app = crate::game_plugins::schedule_tests::headless_client_with(|app| {
+            app.add_plugins(super::CapturePlugin);
+        });
+        let world = app.world_mut();
+        let labels: Vec<_> = world
+            .resource::<bevy::ecs::schedule::Schedules>()
+            .iter()
+            .map(|(_, s)| s.label())
+            .collect();
+        let mut seen = false;
+        for label in labels {
+            world.schedule_scope(label, |world, schedule| {
+                schedule.graph_mut().systems.initialize(world);
+                seen |=
+                    schedule.graph().systems.iter().any(|(_, system, _)| {
+                        system.name().to_string().contains("seed_ui_fixture")
+                    });
+            });
+        }
+        assert!(
+            seen,
+            "the census reads the capture seed among the client's systems"
+        );
+    }
+    /// The combo-points fixture's rogue banks its points on the wolf it selects, so the getter
+    /// the dots read answers four through the host, as in game (`0x51a1f3`-`0x51a20d`).
+    #[test]
+    fn the_combo_fixture_banks_its_points_on_its_target() {
+        use bevy::ecs::system::RunSystemOnce;
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = EnvGuard::set("WOW_CAPTURE", "ui-combopoints");
+        let mut app = crate::game_plugins::schedule_tests::headless_client_with(|app| {
+            app.add_plugins(super::CapturePlugin);
+        });
+        let world = app.world_mut();
+        {
+            let mut progress = world.resource_mut::<super::WorldLoadProgress>();
+            progress.ready = 1;
+            progress.total = 1;
+        }
+        world.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        world.init_resource::<crate::player::Player>();
+        world.init_resource::<crate::loading_screen::LoadingScreen>();
+        world.init_resource::<crate::ui_quest::QuestGiver>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::net::HomeBind>();
+        world
+            .run_system_once(super::fixtures::seed_ui_fixture)
+            .unwrap();
+        world.flush();
+        let read = crate::script_calls::with_hosted_vm(world, |s| {
+            s.expect("a VM")
+                .eval::<(i64, Option<i64>)>("return GetComboPoints(), UnitExists('target')")
+                .unwrap()
+        });
+        assert_eq!(read, (4, Some(1)));
+    }
+    /// The character fixture's doll, by number: once its seed's spawns land, the worn slots'
+    /// texture getters answer through the host, and the window opened over them shows those
+    /// textures on the doll's buttons and the buffed stamina green.
+    #[test]
+    fn the_char_fixture_fills_the_doll() {
+        use bevy::ecs::system::RunSystemOnce;
+        let _data = benilla_formats::wow_data_or_skip!();
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = EnvGuard::set("WOW_CAPTURE", "ui-char");
+        let mut app = crate::game_plugins::schedule_tests::headless_client_with(|app| {
+            app.add_plugins(super::CapturePlugin);
+        });
+        let world = app.world_mut();
+        {
+            let mut progress = world.resource_mut::<super::WorldLoadProgress>();
+            progress.ready = 1;
+            progress.total = 1;
+        }
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        for f in crate::ui_script::test_ui::CHARACTER_UI {
+            crate::ui_script::test_ui::load_ui_strict(&script, f);
+        }
+        world.insert_non_send_resource(script);
+        world.init_resource::<crate::player::Player>();
+        world.init_resource::<crate::loading_screen::LoadingScreen>();
+        world.init_resource::<crate::ui_quest::QuestGiver>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::net::HomeBind>();
+        // The level line's race and class names.
+        let tables = crate::ui_unit::TestNames::english();
+        world.insert_resource(crate::chr_classes::ChrRaceTable(tables.races));
+        world.insert_resource(crate::chr_classes::ChrClassTable(tables.classes));
+        // The fixture's displays (sword, shield, hearthstone), each with its own icon.
+        let icon = |name: &str| benilla_formats::ItemDisplay {
+            icon: Some(name.into()),
+            ..Default::default()
+        };
+        world.insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::from([
+                (1542, icon("SWORD")),
+                (18730, icon("SHIELD")),
+                (6418, icon("STONE")),
+            ])),
+        ));
+        world
+            .run_system_once(super::fixtures::seed_ui_fixture)
+            .unwrap();
+        world.flush();
+        // Chest, main hand, ranged and ammo: the getters, then the buttons the window drew.
+        let read = crate::script_calls::with_hosted_vm(world, |s| {
+            s.expect("a VM")
+                .eval::<Vec<String>>(
+                    r#"local t = {}
+                    for i, slot in ipairs({5, 16, 18, 0}) do
+                        t[i] = GetInventoryItemTexture("player", slot) or "none"
+                    end
+                    for i, name in ipairs({"Chest", "MainHand", "Ranged", "Ammo"}) do
+                        local tex = getglobal("Character" .. name .. "SlotIconTexture")
+                        t[4 + i] = tex:GetTexture() or "none"
+                    end
+                    t[9] = CharacterStatFrame3StatText:GetText() or "none"
+                    t[10] = CharacterFrame:IsVisible() and "shown" or "hidden"
+                    return t"#,
+                )
+                .unwrap()
+        });
+        let errors = world
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .errors();
+        assert!(errors.is_empty(), "the open runs clean: {errors:?}");
+        assert_eq!(read[9], "shown");
+        let icons = ["SHIELD", "SWORD", "STONE", "STONE"];
+        let shown = |t: &str, icon: &str| t.to_ascii_uppercase().ends_with(icon);
+        for (i, icon) in icons.iter().enumerate() {
+            assert!(shown(&read[i], icon), "the getter, slot {i}: {read:?}");
+            assert!(shown(&read[4 + i], icon), "the button, slot {i}: {read:?}");
+        }
+        assert!(
+            read[8].starts_with("|cff20ff20"),
+            "the stamina line: {read:?}"
+        );
+    }
+
+    /// The vendor and trainer fixtures open through the lists' own opens, so each queues its
+    /// window's `MERCHANT_SHOW` or `TRAINER_SHOW` as a list does.
+    #[test]
+    fn the_window_fixtures_queue_their_show() {
+        use bevy::ecs::system::RunSystemOnce;
+        for scenario in ["ui-merchant", "ui-trainer"] {
+            let _l = ENV_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _c = EnvGuard::set("WOW_CAPTURE", scenario);
+            let mut app = crate::game_plugins::schedule_tests::headless_client_with(|app| {
+                app.add_plugins(super::CapturePlugin);
+            });
+            let world = app.world_mut();
+            {
+                let mut progress = world.resource_mut::<super::WorldLoadProgress>();
+                progress.ready = 1;
+                progress.total = 1;
+            }
+            world.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+            world.init_resource::<crate::player::Player>();
+            world.init_resource::<crate::loading_screen::LoadingScreen>();
+            world.init_resource::<crate::ui_bank::BankOpen>();
+            world.init_resource::<crate::ui_quest::QuestGiver>();
+            world.init_resource::<crate::ui_loot::LootState>();
+            world.init_resource::<crate::net::HomeBind>();
+            world
+                .run_system_once(super::fixtures::seed_ui_fixture)
+                .unwrap();
+            world.flush();
+            let shows = world
+                .resource::<crate::ui_merchant::MerchantLane>()
+                .stamped()
+                .len()
+                + world
+                    .resource::<crate::ui_trainer::TrainerLane>()
+                    .stamped()
+                    .len();
+            assert_eq!(shows, 1, "{scenario}");
         }
     }
 }

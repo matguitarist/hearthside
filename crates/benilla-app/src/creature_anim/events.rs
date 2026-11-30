@@ -413,6 +413,7 @@ mod tests {
             anim_id: 11,
             seq_index: 38,
             node: AnimationNodeIndex::new(7),
+            blend_node: None,
             looping: true,
             duration: 0.5,
             move_speed: 0.0,
@@ -443,6 +444,7 @@ mod tests {
             arm_nodes: None,
             upper_node: None,
             frequency: 0,
+            variation_next: None,
             replay: (0, 0),
             poses_bones: true,
         }
