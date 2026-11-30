@@ -25,12 +25,30 @@ dc() { ./home-compose "$@"; }
 repos=(mangos-classic playerbots classic-db)
 args=(CMANGOS_REF PLAYERBOTS_REF CLASSICDB_REF)
 
-# What the image was built from: `.refs` after an update, else the recipe's pins.
+# What the image was built from: its labels, else `.refs`, else (an image from before the labels)
+# the core's commit as its mangosd reports it and the recipe's other pins. The recipe alone is not
+# enough: the launcher copies a newer one before it starts an update.
 built() {
     local v
-    v=$(sed -n "s/^$1=//p" .refs 2>/dev/null)
+    v=$(docker image inspect -f "{{index .Config.Labels \"hearthside.vanilla.$1\"}}" "$image" 2>/dev/null || true)
+    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n "s/^$1=//p" .refs 2>/dev/null)
+    if [ -z "$v" ] && [ "$1" = CMANGOS_REF ]; then
+        v=$(docker run --rm --entrypoint ./mangosd "$image" --version 2>/dev/null | grep -o '[0-9a-f]\{40\}' | head -n 1 || true)
+    fi
     [ -n "$v" ] || v=$(sed -n "s/^ARG $1=//p" Dockerfile)
     echo "$v"
+}
+
+# An image from before the labels, with no `.refs` yet: what it was built from, written down while
+# the recipe still describes it (`check` runs before the launcher copies a newer recipe for `run`).
+remember() {
+    local a v
+    [ ! -f .refs ] || return 0
+    v=$(docker image inspect -f '{{index .Config.Labels "hearthside.vanilla.CMANGOS_REF"}}' "$image" 2>/dev/null || true)
+    [ -z "$v" ] || [ "$v" = "<no value>" ] || return 0
+    docker image inspect "$image" >/dev/null 2>&1 || return 0
+    for a in "${args[@]}"; do echo "$a=$(built "$a")"; done >.refs.part
+    mv .refs.part .refs
 }
 
 newest() {
@@ -58,6 +76,7 @@ bot_sql_moved() {
 
 case "${1:-}" in
 check)
+    remember
     for i in 0 1 2; do
         echo "${repos[$i]} $(built "${args[$i]}") $(newest "${repos[$i]}")"
     done

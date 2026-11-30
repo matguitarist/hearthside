@@ -4,10 +4,13 @@
 # maps, realmd and mangosd. Each source is pinned to the commit the app was tested with.
 
 ARG UBUNTU=ubuntu:24.04
-
-FROM ${UBUNTU} AS build
 ARG CMANGOS_REF=c11a36c67d14ded441f102dc1bbbdb61225699fd
 ARG PLAYERBOTS_REF=4a0c80e3fa3599a6abeb101cea3abb63b052a3c8
+ARG CLASSICDB_REF=04bc47631b680b99cdfeee88488dafb5e871c207
+
+FROM ${UBUNTU} AS build
+ARG CMANGOS_REF
+ARG PLAYERBOTS_REF
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential cmake git ca-certificates libmysqlclient-dev libssl-dev zlib1g-dev libbz2-dev \
         libboost-system-dev libboost-program-options-dev libboost-thread-dev libboost-regex-dev \
@@ -33,7 +36,9 @@ RUN cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DPCH=1 -DCMAKE_INSTALL_P
     && cmake --build /build -j"$(nproc)" && cmake --install /build
 
 FROM ${UBUNTU}
-ARG CLASSICDB_REF=04bc47631b680b99cdfeee88488dafb5e871c207
+ARG CMANGOS_REF
+ARG PLAYERBOTS_REF
+ARG CLASSICDB_REF
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates git mariadb-client libmysqlclient21 libssl3t64 zlib1g libbz2-1.0 \
         libboost-system1.83.0 libboost-program-options1.83.0 libboost-thread1.83.0 libboost-regex1.83.0 \
@@ -67,6 +72,10 @@ RUN cd /opt/cmangos/etc \
         -e 's#^AuctionHouseBot\.Buyer\.Enabled = .*#AuctionHouseBot.Buyer.Enabled = 1#' ahbot.conf.dist > ahbot.conf \
     && grep -q '^Enable = 0' anticheat.conf && grep -q '^mmap.enabled = 1' mangosd.conf \
     && grep -q '^AiPlayerbot.MaxRandomBots = 100' aiplayerbot.conf
+
+# What it was built from, for `home-update` and the dashboard: the recipe on the server may be newer.
+LABEL hearthside.vanilla.CMANGOS_REF=${CMANGOS_REF} hearthside.vanilla.PLAYERBOTS_REF=${PLAYERBOTS_REF} \
+      hearthside.vanilla.CLASSICDB_REF=${CLASSICDB_REF}
 
 # The servers read `../etc/` from their working directory.
 WORKDIR /opt/cmangos/bin
