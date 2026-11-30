@@ -25,6 +25,9 @@ use super::hud::UiArt;
 use super::Run;
 use crate::area::AreaTableRes;
 
+/// The player arrow, `MinimapArrow`, as the 1.12 minimap draws it.
+pub(super) const PLAYER_ARROW_TEXTURE: &str = "Interface\\Minimap\\MinimapArrow";
+
 /// The composite's edge in texels; the 140-unit widget is ~200 px at 1080p.
 const SIDE: usize = 192;
 const TILE_YARDS: f32 = 533.333_3;
@@ -74,7 +77,7 @@ struct Rgba {
 
 impl Rgba {
     fn decode(assets: &mut WorldAssets, path: &str) -> Option<Self> {
-        let (w, h, px) = assets.decode_rgba(path)?;
+        let (w, h, px) = assets.decode_rgba(path, benilla_assets::LooseOpen::Index)?;
         Some(Self {
             w: w as usize,
             h: h as usize,
@@ -401,7 +404,7 @@ pub(super) fn compose(
         map.art = Some(Art {
             translate,
             mask: Rgba::decode(&mut assets, "Textures\\MinimapMask"),
-            arrow: Rgba::decode(&mut assets, crate::minimap::blips::PLAYER_ARROW_TEXTURE),
+            arrow: Rgba::decode(&mut assets, PLAYER_ARROW_TEXTURE),
             icons: Rgba::decode(&mut assets, "Interface\\Minimap\\ObjectIcons"),
         });
     }

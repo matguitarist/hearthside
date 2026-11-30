@@ -55,12 +55,10 @@ pub(crate) struct DisplayFacing {
     hist: [f32; 4],
 }
 
-<<<<<<< HEAD
 /// A local unit whose facing its own game logic writes every frame: no wire facing exists to swing
 /// it back to, so [`drive_display_facing`] leaves it alone.
 #[derive(Component)]
 pub(crate) struct ScriptedFacing;
-=======
 impl DisplayFacing {
     /// A unit's state with the raw facing `wire` and an empty ring, which the next pump turns the
     /// display toward from wherever it stands.
@@ -103,7 +101,6 @@ pub(in crate::net) fn smoothed(
         _ => false,
     }
 }
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
 
 /// The signed yaw the facing pump applied this frame (positive turns left), the client's
 /// `0x607ed0` shuffle latch input; removed the frame the body stops moving.
@@ -239,18 +236,12 @@ pub(crate) fn drive_display_facing(
     interact: Option<Res<crate::ui_session::InteractNpc>>,
     emotes: Option<Res<crate::sound::EmoteSounds>>,
     candidates: Query<
-<<<<<<< HEAD
-        (Entity, &NetEntity, &ObjectStore),
+        (Entity, &NetEntity, &ObjectStore, Option<&RemoteMotion>),
         (
             Without<Spline>,
-            Without<RemoteMotion>,
             Without<ActiveMover>,
             Without<ScriptedFacing>,
         ),
-=======
-        (Entity, &NetEntity, &ObjectStore, Option<&RemoteMotion>),
-        (Without<Spline>, Without<ActiveMover>),
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
     >,
     self_q: Query<Entity, With<SelfPlayer>>,
     mut transforms: Query<&mut Transform>,

@@ -40,7 +40,6 @@ mod client_state;
 mod combat_log;
 mod combat_text;
 mod console;
-#[cfg(not(target_arch = "wasm32"))]
 mod crash;
 mod creature_anim;
 mod creature_type;
@@ -101,8 +100,11 @@ mod screenshot;
 mod script_calls;
 mod shaders;
 
+mod fps_cap;
 mod game_tip;
 mod opaque2d;
+mod post_aa;
+mod render_budget;
 /// Where "the client is going down" is observed, in `Last`; every system that persists state on the
 /// way out registers through it.
 mod shutdown;
@@ -195,15 +197,6 @@ mod vm_pass;
 mod vplates;
 mod wdb;
 mod weapon_trail;
-/// The web build's env-var stand-in (a browser tab has no process environment) — see the
-/// module doc. `pub` because the plan's "Env/config on web" interface names it as
-/// `benilla_app::webenv::var` by that exact path; every in-crate caller still just writes
-/// `crate::webenv::var` like any other module.
-pub mod webenv;
-mod fps_cap;
-mod post_aa;
-mod render_budget;
-mod webprogress;
 mod world_backdrop;
 mod world_console;
 mod world_state;
@@ -236,13 +229,13 @@ pub fn run_with(build: BuildId, extend: impl FnOnce(&mut App)) -> AppExit {
     launch(build, Some(Box::new(extend)))
 }
 
-<<<<<<< HEAD
 /// Warcraft Survivors: the client booted server-less into a top-down survival mode on a picked
 /// battleground ([`survivors`]), called by the `warcraft-survivors` launcher.
 pub fn run_survivors(build: BuildId) -> AppExit {
     survivors::ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     launch(build, None)
-=======
+}
+
 /// The state folder, `benilla-config/`, where a crate on top keeps its own files: an addon it ships
 /// goes in its `AddOns/`, where benilla finds addons and their art and fonts. `None` when
 /// persistence is off (a capture run, or no executable path), and it may not exist yet. A dev
@@ -250,7 +243,6 @@ pub fn run_survivors(build: BuildId) -> AppExit {
 /// a system, never before.
 pub fn config_dir() -> Option<std::path::PathBuf> {
     local_state::home()
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
 }
 
 /// What a crate on top of benilla adds to the built app ([`run_with`]).
@@ -305,8 +297,6 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
 
     // From here a panic leaves `benilla-config/Diagnostics/crash-<unix>.txt`; armed before the
     // `App` exists, so a panic while plugins build is reported too.
-    // The browser entry installs console_error_panic_hook; filesystem reports are native.
-    #[cfg(not(target_arch = "wasm32"))]
     crash::install(build);
     // The zone is read once per process; reading it now spares the first `date` the wait.
     benilla_ui::civil::warm();
@@ -484,7 +474,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     .add_plugins(game_plugins::GamePlugins {
         connect: !capturing && !survivors,
         start: if survivors {
-            char_select::ClientState::InWorld
+            client_state::ClientState::InWorld
         } else {
             run_mode::start_state()
         },
@@ -521,9 +511,6 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
             eprintln!("executor: no render app — ExtractSchedule flip NOT applied");
         }
     }
-
-    // Boot-progress bridge (webprogress.rs): tell the hosting page the Startup pile is done.
-    app.add_systems(PostStartup, webprogress::signal_startup);
 
     // A crate on top of benilla adds its plugins here ([`run_with`]).
     if let Some(extend) = extend {

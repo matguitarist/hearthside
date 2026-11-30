@@ -108,10 +108,10 @@ pub(super) struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         let mut p = Self::empty();
-        if let Some(text) = path().and_then(|p| crate::local_state::read_to_string(&p).ok()) {
+        if let Some(text) = path().and_then(|p| std::fs::read_to_string(&p).ok()) {
             let legacy = p.parse(&text);
             if p.chars.is_empty() {
-                let pick = pick_path().and_then(|p| crate::local_state::read_to_string(&p).ok());
+                let pick = pick_path().and_then(|p| std::fs::read_to_string(&p).ok());
                 p.migrate(legacy, pick.as_deref());
             }
         }
@@ -271,7 +271,7 @@ impl Profile {
         self.current = Some(0);
         if self.save() {
             if let Some(p) = pick_path() {
-                let _ = crate::local_state::remove_file(&p);
+                let _ = std::fs::remove_file(&p);
             }
         }
     }
@@ -430,7 +430,9 @@ impl Profile {
         // Read once: the menu asks every frame.
         static FORCED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
         let forced = *FORCED.get_or_init(|| {
-            crate::webenv::var("WOW_SURVIVORS_GEAR").and_then(|v| v.parse::<usize>().ok())
+            std::env::var("WOW_SURVIVORS_GEAR")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
         });
         Slot::ALL
             .iter()
@@ -866,7 +868,7 @@ mod tests {
         let mut p = account();
         let map = zone_order()[0].map;
         assert_eq!(p.top_difficulty(map), 0);
-        let mut play = |p: &mut Profile, difficulty: u8, won: bool| {
+        let play = |p: &mut Profile, difficulty: u8, won: bool| {
             p.record(
                 map,
                 &Run {

@@ -314,7 +314,7 @@ pub(super) fn setup_hud(
     mut sweeps_init: ResMut<Assets<SweepUiMaterial>>,
     mut fills: ResMut<Assets<super::fill::FillMaterial>>,
 ) {
-    let font = crate::char_select::wow_font(&asset_server);
+    let font = crate::survivors::glue::wow_font(&asset_server);
     let number_font: Handle<Font> = asset_server.load("mpq://Fonts/ARIALN.ttf");
     commands.insert_resource(HudFont(font.clone()));
     let f = &font;
@@ -620,25 +620,23 @@ pub(super) fn setup_hud(
                     ),
                     ..default()
                 },
-                BackgroundGradient(vec![
-                    Gradient::Conic(ConicGradient::new(
-                        UiPosition::CENTER,
-                        (0..24)
-                            .map(|i| {
-                                let a = i as f32 / 24.0 * std::f32::consts::TAU;
-                                let on = i % 2 == 0;
-                                AngularColorStop::new(
-                                    if on {
-                                        Color::srgba(1.0, 0.8, 0.3, 0.07)
-                                    } else {
-                                        Color::srgba(1.0, 0.8, 0.3, 0.0)
-                                    },
-                                    a,
-                                )
-                            })
-                            .collect(),
-                    )),
-                ]),
+                BackgroundGradient(vec![Gradient::Conic(ConicGradient::new(
+                    UiPosition::CENTER,
+                    (0..24)
+                        .map(|i| {
+                            let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                            let on = i % 2 == 0;
+                            AngularColorStop::new(
+                                if on {
+                                    Color::srgba(1.0, 0.8, 0.3, 0.07)
+                                } else {
+                                    Color::srgba(1.0, 0.8, 0.3, 0.0)
+                                },
+                                a,
+                            )
+                        })
+                        .collect(),
+                ))]),
                 UiTransform::default(),
                 bevy::ui::FocusPolicy::Pass,
             ));
@@ -665,48 +663,47 @@ pub(super) fn setup_hud(
         });
 
     // --- Pause; [`super::panels`] builds its dialog once the glue art is in. ---
-    commands
-        .spawn((
-            PauseRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.4)),
-            GlobalZIndex(430),
-            Visibility::Hidden,
-            bevy::ui::FocusPolicy::Pass,
-        ));
+    commands.spawn((
+        PauseRoot,
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.4)),
+        GlobalZIndex(430),
+        Visibility::Hidden,
+        bevy::ui::FocusPolicy::Pass,
+    ));
 
     // --- Results; its dialog too. ---
-    commands
-        .spawn((
-            OverRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                row_gap: Val::Px(14.0),
-                ..default()
-            },
-            MaterialNode(fills.add(super::fill::FillMaterial::radial(
-                Color::srgba(0.07, 0.02, 0.0, 0.8),
-                Color::srgba(0.0, 0.0, 0.0, 0.94),
-            ))),
-            GlobalZIndex(440),
-            Visibility::Hidden,
-        ));
+    commands.spawn((
+        OverRoot,
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(14.0),
+            ..default()
+        },
+        MaterialNode(fills.add(super::fill::FillMaterial::radial(
+            Color::srgba(0.07, 0.02, 0.0, 0.8),
+            Color::srgba(0.0, 0.0, 0.0, 0.94),
+        ))),
+        GlobalZIndex(440),
+        Visibility::Hidden,
+    ));
 }
 
 /// The menu's hero is the run's hero: respawned whenever the pick changes.
+#[allow(clippy::type_complexity)]
 pub(super) fn menu_preview(
     mut commands: Commands,
     phase: Res<State<Phase>>,
@@ -752,7 +749,10 @@ pub(super) fn menu_preview(
         return;
     };
     // A look is listed by a trainer's display; the hero wears the race and sex's own body.
-    let Some(display) = char_create.as_deref().and_then(|c| c.0.body_display(race, sex)) else {
+    let Some(display) = char_create
+        .as_deref()
+        .and_then(|c| c.0.body_display(race, sex))
+    else {
         return;
     };
     let mut pos = hero::arena(selection.stage_def());
@@ -820,7 +820,8 @@ pub(super) fn looks_for(
     if let Some(cc) = char_create {
         for race in 1..=8u8 {
             for sex in 0..=1u8 {
-                if let (true, Some(d)) = (cc.0.allows(race, class.id), cc.0.body_display(race, sex)) {
+                if let (true, Some(d)) = (cc.0.allows(race, class.id), cc.0.body_display(race, sex))
+                {
                     out.push((d, race, sex));
                 }
             }
@@ -1001,7 +1002,7 @@ pub(super) fn refresh_hud(
     }
     let summary = format!(
         "{} {} in {}   —   press Enter to play again",
-        crate::char_select::race_name(run.race),
+        crate::survivors::glue::race_name(run.race),
         run.class.name,
         selection.map_def().name,
     );

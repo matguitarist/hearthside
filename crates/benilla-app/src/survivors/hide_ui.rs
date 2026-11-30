@@ -77,7 +77,9 @@ mod tests {
             .add_plugins(plugin);
         let child = app.world_mut().spawn(Node::default()).id();
         let root = app.world_mut().spawn(Node::default()).add_child(child).id();
-        app.world_mut().resource_mut::<NextState<Phase>>().set(Phase::Playing);
+        app.world_mut()
+            .resource_mut::<NextState<Phase>>()
+            .set(Phase::Playing);
         app.update();
         (app, root, child)
     }
@@ -113,7 +115,9 @@ mod tests {
         let (mut app, root, _) = app();
         alt_z(&mut app);
         assert!(!shown(&app, root));
-        app.world_mut().resource_mut::<NextState<Phase>>().set(Phase::LevelUp);
+        app.world_mut()
+            .resource_mut::<NextState<Phase>>()
+            .set(Phase::LevelUp);
         app.update();
         app.update();
         assert!(shown(&app, root));

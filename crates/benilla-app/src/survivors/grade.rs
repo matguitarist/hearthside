@@ -66,12 +66,13 @@ impl FullscreenMaterial for Grade {
 struct GradeOn(bool);
 
 pub(super) fn plugin(app: &mut App) {
-    let on = crate::webenv::var("WOW_GRADE").is_none_or(|v| v != "0");
+    let on = std::env::var("WOW_GRADE").ok().is_none_or(|v| v != "0");
     app.add_plugins(FullscreenMaterialPlugin::<Grade>::default())
         .insert_resource(GradeOn(on))
         .add_systems(Update, (attach, toggle, drive).chain());
 }
 
+#[allow(clippy::type_complexity)]
 fn attach(
     mut commands: Commands,
     cams: Query<Entity, (With<WorldCamera>, With<Camera3d>, Without<Grade>)>,

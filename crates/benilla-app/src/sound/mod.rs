@@ -22,6 +22,8 @@ mod glue;
 mod greeting;
 pub(crate) mod interior;
 mod kit;
+// Warcraft Survivors' interface clicks.
+pub(crate) mod click;
 mod limiter;
 mod liquid_loop;
 mod math;

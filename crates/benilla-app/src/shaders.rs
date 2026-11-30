@@ -11,6 +11,8 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/ui_gamma.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_node_gamma.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_slice_gamma.wgsl");
+    // Warcraft Survivors' own: its glue widgets' ADD blend, the cooldown sweep and the mode's passes.
+    bevy::asset::embedded_asset!(app, "shaders/ui_add.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ui_sweep.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/survivors_grade.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/survivors_fill.wgsl");
@@ -50,10 +52,7 @@ mod tests {
                  `shaders::plugin`, or was registered from a file that is not directly under src/"
             );
         }
-<<<<<<< HEAD
-        assert_eq!(found, 8, "the game's shader set changed size");
-=======
-        assert_eq!(found, 4, "the game's shader set changed size");
+        assert_eq!(found, 10, "the game's shader set changed size");
     }
 
     /// Every `.wgsl` file under `dir` of the embedded source, as the asset server would serve it.
@@ -173,6 +172,5 @@ mod tests {
                     panic!("{layout:?}: ui_quad.wgsl does not translate to SPIR-V: {e:?}")
                 });
         }
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
     }
 }

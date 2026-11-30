@@ -11,9 +11,9 @@ use super::hud::{
 };
 use super::profile::Profile;
 use super::{Phase, Run, Stats};
-use crate::glue::art::GlueArt;
-use crate::glue::widgets::{glue_button, GlueBtnKind};
-use crate::glue::GlueClicks;
+use crate::survivors::glue::art::GlueArt;
+use crate::survivors::glue::widgets::{glue_button, GlueBtnKind};
+use crate::survivors::glue::GlueClicks;
 
 /// What an upgrade does with each rank.
 #[derive(Clone, Copy)]
@@ -223,6 +223,7 @@ const WARE_W: f32 = 300.0;
 const WARE_H: f32 = 50.0;
 
 /// The Merchant button over Quit, the purse beside it, and the dialog, hidden until opened.
+#[allow(clippy::type_complexity)]
 pub(super) fn build_merchant(
     mut commands: Commands,
     roots: Query<
@@ -413,7 +414,7 @@ pub(super) fn merchant(
         Query<(&WareEffect, &mut Text)>,
         Query<(&WarePrice, &mut Text, &mut TextColor)>,
     )>,
-    mut sounds: MessageWriter<crate::sound::GlueSound>,
+    mut sounds: MessageWriter<crate::sound::click::GlueSound>,
 ) {
     if *phase.get() != Phase::Menu {
         open.0 = false;
@@ -429,7 +430,7 @@ pub(super) fn merchant(
         open.0 = false;
     }
     if open.0 != was {
-        sounds.write(crate::sound::GlueSound(if open.0 {
+        sounds.write(crate::sound::click::GlueSound(if open.0 {
             "igMainMenuOpen"
         } else {
             "igMainMenuClose"
@@ -444,7 +445,7 @@ pub(super) fn merchant(
     if open.0 {
         for (e, &Ware(i), _, _) in &wares {
             if clicks.hit(e) && profile.buy(i) {
-                sounds.write(crate::sound::GlueSound("LOOTWINDOWCOINSOUND"));
+                sounds.write(crate::sound::click::GlueSound("LOOTWINDOWCOINSOUND"));
             }
         }
     }
@@ -561,7 +562,10 @@ mod tests {
         for _ in 0..50 {
             hud::reroll(&mut run, &mut offer, &mut rng);
             run.rerolls = 1;
-            assert!(offer.choices().iter().all(|&c| hud::banish_key(c) != Some(key)));
+            assert!(offer
+                .choices()
+                .iter()
+                .all(|&c| hud::banish_key(c) != Some(key)));
         }
     }
 }

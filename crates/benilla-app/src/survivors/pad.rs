@@ -55,7 +55,7 @@ pub(super) fn focus(
             &ComputedNode,
             &UiGlobalTransform,
             &InheritedVisibility,
-            Option<&crate::glue::widgets::GlueDisabled>,
+            Option<&crate::survivors::glue::widgets::GlueDisabled>,
             Has<Card>,
         ),
         (With<Button>, Without<MapButton>),

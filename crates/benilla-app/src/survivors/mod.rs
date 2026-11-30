@@ -5,32 +5,33 @@
 //! off ([`crate::run_mode::CaptureMode`]).
 
 mod abilities;
+mod achievements;
 mod ao;
 mod atmos;
 mod auto;
 mod bag;
-mod levelup;
 mod cards;
 mod data;
 mod difficulty;
 mod enemies;
 mod fill;
 mod gear;
+mod glue;
 mod grade;
 mod hero;
 mod hide_ui;
 mod hud;
+mod levelup;
 mod menu;
 mod merchant;
 mod minimap;
 mod mobility;
 mod pad;
 mod panels;
+mod postcard;
 mod profile;
 mod talents;
-mod achievements;
 mod units;
-mod postcard;
 mod worldmap;
 
 use benilla_world::schedule::WorldStage;
@@ -45,7 +46,7 @@ pub(crate) static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 
 pub(crate) fn active() -> bool {
     ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
-        || crate::webenv::var("WOW_SURVIVORS").is_some()
+        || std::env::var_os("WOW_SURVIVORS").is_some()
 }
 
 pub(crate) struct SurvivorsPlugin;
@@ -58,6 +59,8 @@ impl Plugin for SurvivorsPlugin {
             app.add_plugins(bevy::gilrs::GilrsPlugin);
         }
         app.insert_resource(crate::run_mode::CaptureMode)
+            .add_plugins(glue::GluePlugin)
+            .add_plugins(crate::sound::click::plugin)
             .add_plugins(grade::plugin)
             .add_plugins(ao::plugin)
             .add_plugins(atmos::plugin)
@@ -83,7 +86,9 @@ impl Plugin for SurvivorsPlugin {
                 Update,
                 (
                     worldmap::build_map.after(panels::build_panels),
-                    worldmap::map_input.after(panels::bag_input).before(hud::keys),
+                    worldmap::map_input
+                        .after(panels::bag_input)
+                        .before(hud::keys),
                     worldmap::fill_map.after(worldmap::map_input),
                 )
                     .chain()
@@ -94,7 +99,7 @@ impl Plugin for SurvivorsPlugin {
                 (merchant::build_merchant, merchant::merchant)
                     .chain()
                     .after(menu::build_menu)
-                    .before(crate::glue::GlueVisuals),
+                    .before(crate::survivors::glue::GlueVisuals),
             )
             .add_systems(
                 Update,
@@ -102,7 +107,7 @@ impl Plugin for SurvivorsPlugin {
                     .chain()
                     .after(panels::build_panels)
                     .before(cards::choose_card)
-                    .before(crate::glue::GlueVisuals),
+                    .before(crate::survivors::glue::GlueVisuals),
             )
             .add_systems(Update, panels::keep_camera.after(WorldStage::Input))
             .init_resource::<pad::Pad>()
@@ -113,12 +118,15 @@ impl Plugin for SurvivorsPlugin {
                 pad::focus
                     .after(pad::read_pad)
                     .after(bevy::ui::UiSystems::Focus)
-                    .before(crate::glue::glue_clicks),
+                    .before(crate::survivors::glue::glue_clicks),
             )
             .add_systems(Update, pad::log_pads)
             .add_systems(
                 Update,
-                (panels::build_panels, panels::settings.before(crate::glue::GlueVisuals)),
+                (
+                    panels::build_panels,
+                    panels::settings.before(crate::survivors::glue::GlueVisuals),
+                ),
             )
             .add_systems(Update, hud::refresh_bar_info.after(hud::refresh_hud))
             .init_resource::<menu::MenuStep>()
@@ -136,13 +144,13 @@ impl Plugin for SurvivorsPlugin {
                 PreUpdate,
                 menu::type_name
                     .after(pad::read_pad)
-                    .before(crate::glue::glue_clicks),
+                    .before(crate::survivors::glue::glue_clicks),
             )
             .add_systems(
                 Update,
                 (menu::show_step, menu::refresh_info, menu::refresh_chars)
                     .after(menu::menu_clicks)
-                    .before(crate::glue::GlueVisuals),
+                    .before(crate::survivors::glue::GlueVisuals),
             )
             .init_resource::<hero::CamRig>()
             .init_resource::<hero::AimPoint>()
@@ -207,8 +215,13 @@ impl Plugin for SurvivorsPlugin {
                     menu::build_menu,
                     menu::rebuild_lists,
                     menu::refresh_armor,
-                    (menu::menu_clicks, menu::stage_follows_pick, menu::stage_veil).chain(),
-                    menu::refresh_menu_ui.before(crate::glue::GlueVisuals),
+                    (
+                        menu::menu_clicks,
+                        menu::stage_follows_pick,
+                        menu::stage_veil,
+                    )
+                        .chain(),
+                    menu::refresh_menu_ui.before(crate::survivors::glue::GlueVisuals),
                     cards::deal_cards,
                     cards::choose_card,
                     cards::animate_cards,
@@ -521,8 +534,8 @@ pub(super) struct Rng(u64);
 
 impl Default for Rng {
     fn default() -> Self {
-        let seed = web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x9E37_79B9_7F4A_7C15);
         Self(seed | 1)

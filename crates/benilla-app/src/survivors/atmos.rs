@@ -85,7 +85,7 @@ impl Default for Atmosphere {
 struct AtmosOn(bool);
 
 pub(super) fn plugin(app: &mut App) {
-    let on = crate::webenv::var("WOW_ATMOS").is_none_or(|v| v != "0");
+    let on = std::env::var("WOW_ATMOS").ok().is_none_or(|v| v != "0");
     app.add_plugins(ExtractComponentPlugin::<Atmosphere>::default())
         .insert_resource(AtmosOn(on))
         .add_systems(Update, (attach, toggle, drive).chain());
@@ -112,7 +112,7 @@ fn attach(mut commands: Commands, mut cams: Query<(Entity, &mut Camera3d), NewWo
         cam.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
         let mut atmos = Atmosphere::default();
         // Tuning overrides: `WOW_ATMOS_DENSITY`, `WOW_ATMOS_SHAFTS`.
-        let num = |key: &str| crate::webenv::var(key).and_then(|v| v.parse::<f32>().ok());
+        let num = |key: &str| std::env::var(key).ok().and_then(|v| v.parse::<f32>().ok());
         atmos.density = num("WOW_ATMOS_DENSITY").unwrap_or(atmos.density);
         atmos.shafts = num("WOW_ATMOS_SHAFTS").unwrap_or(atmos.shafts);
         commands.entity(e).insert(atmos);
@@ -194,7 +194,7 @@ fn init_pipelines(
     commands.insert_resource(AtmosPipelines {
         shader: asset_server.load(SHADER),
         fullscreen: fullscreen_shader.clone(),
-        show: crate::webenv::var("WOW_ATMOS").is_some_and(|v| v == "show"),
+        show: std::env::var("WOW_ATMOS").ok().is_some_and(|v| v == "show"),
         pairs: HashMap::new(),
     });
 }

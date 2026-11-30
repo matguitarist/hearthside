@@ -16,9 +16,9 @@ use super::hud::{
 use super::menu::{DeleteOpen, MenuBuilt, MenuStep};
 use super::profile::Profile;
 use super::{data, talents, Phase, Run};
-use crate::glue::art::GlueArt;
-use crate::glue::widgets::{glue_button, GlueBtnKind};
-use crate::glue::GlueClicks;
+use crate::survivors::glue::art::GlueArt;
+use crate::survivors::glue::widgets::{glue_button, GlueBtnKind};
+use crate::survivors::glue::GlueClicks;
 
 /// What an achievement asks for.
 #[derive(Clone, Copy, Debug)]
@@ -413,7 +413,7 @@ fn earn(
     run: Res<Run>,
     mut profile: ResMut<Profile>,
     mut toasts: ResMut<Toasts>,
-    mut sounds: MessageWriter<crate::sound::GlueSound>,
+    mut sounds: MessageWriter<crate::sound::click::GlueSound>,
     mut primed: Local<bool>,
 ) {
     // A run's own feats count only while it is on or at its results.
@@ -453,7 +453,7 @@ fn earn(
             reward: paid,
         });
     }
-    sounds.write(crate::sound::GlueSound("LEVELUPSOUND"));
+    sounds.write(crate::sound::click::GlueSound("LEVELUPSOUND"));
 }
 
 impl Profile {
@@ -518,7 +518,7 @@ pub(super) fn plugin(app: &mut App) {
                 .chain()
                 .after(super::menu::build_menu)
                 .after(super::menu::menu_clicks)
-                .before(crate::glue::GlueVisuals),
+                .before(crate::survivors::glue::GlueVisuals),
         )
         .add_systems(Update, (build_toast, earn, show_toast).chain())
         .add_systems(
@@ -849,7 +849,7 @@ fn achievements(
         Query<(&EntryText, &mut TextColor)>,
         Query<(&EntryState, &mut Text, &mut TextColor)>,
     )>,
-    mut sounds: MessageWriter<crate::sound::GlueSound>,
+    mut sounds: MessageWriter<crate::sound::click::GlueSound>,
     mut shown: Local<Option<u32>>,
 ) {
     let menu = *phase.get() == Phase::Menu;
@@ -878,7 +878,7 @@ fn achievements(
         }
     }
     if open.0 != was {
-        sounds.write(crate::sound::GlueSound(if open.0 {
+        sounds.write(crate::sound::click::GlueSound(if open.0 {
             "igMainMenuOpen"
         } else {
             "igMainMenuClose"

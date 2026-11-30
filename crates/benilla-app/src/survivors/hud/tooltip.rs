@@ -106,8 +106,6 @@ fn item_tip(bag: &super::super::bag::Bag, i: usize, key: Option<usize>) -> Vec<T
     lines
 }
 
-/// A number as the tooltips print it: whole when near enough, else to one decimal.
-
 /// The results screen's tiles and its line under the title.
 #[allow(clippy::type_complexity)]
 pub(in crate::survivors) fn refresh_results(
@@ -519,7 +517,7 @@ fn spawn_tooltip(
     images: &mut Assets<Image>,
     ui_scale: f32,
 ) -> (Entity, Entity) {
-    use crate::glue::backdrop::{backdrop_border, backdrop_edges, tiled_bg_node};
+    use crate::survivors::glue::backdrop::{backdrop_border, backdrop_edges, tiled_bg_node};
     let bg = assets.sprite_texture("Interface\\Tooltips\\UI-Tooltip-Background", images);
     let edges = backdrop_edges(assets, "Interface\\Tooltips\\UI-Tooltip-Border", images);
     let mut body = Entity::PLACEHOLDER;

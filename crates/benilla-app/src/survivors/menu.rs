@@ -14,15 +14,15 @@ use super::hud::{looks_for, rgb, start_run, HudFont, MenuRoot};
 use super::profile::{random_name, tidy_name, zone_order, Character, Profile, MAX_CHARACTERS};
 use super::units::Custom;
 use super::{data, Phase, Rng, Run, Selection};
-use crate::char_select::race_name;
-use crate::glue::art::{class_tc, race_tc, tc_rect, GlueArt, DIM, GOLD, NAME_EDGE};
-use crate::glue::backdrop::{backdrop_border, tiled_bg_node};
-use crate::glue::widgets::{
+use crate::survivors::glue::art::{class_tc, race_tc, tc_rect, GlueArt, DIM, GOLD, NAME_EDGE};
+use crate::survivors::glue::backdrop::{backdrop_border, tiled_bg_node};
+use crate::survivors::glue::race_name;
+use crate::survivors::glue::strings::GlueStrings;
+use crate::survivors::glue::widgets::{
     abs, dial_arrow, glue_button, icon_button, outlined_text, GlueBtnKind, GlueDisabled, GlueText,
     Hilight, HoverLabel, LockHighlight,
 };
-use crate::glue::GlueClicks;
-use crate::glue_strings::GlueStrings;
+use crate::survivors::glue::GlueClicks;
 
 /// The create screen's two race columns.
 const ALLIANCE: [u8; 4] = [1, 3, 4, 7];
@@ -287,7 +287,7 @@ pub(super) fn build_menu(
     assets: Option<ResMut<benilla_assets::WorldAssets>>,
     mut art: ResMut<GlueArt>,
     mut images: ResMut<Assets<Image>>,
-    mut add_mats: ResMut<Assets<crate::glue::add_material::AddUiMaterial>>,
+    mut add_mats: ResMut<Assets<crate::survivors::glue::add_material::AddUiMaterial>>,
     font: Res<HudFont>,
     profile: Res<Profile>,
 ) {
@@ -986,6 +986,7 @@ fn dials(tower: &mut ChildSpawnerCommands, art: &GlueArt, f: &Handle<Font>) {
 
 /// After a change to the account (a run that opened a zone, a character made, picked or
 /// deleted), the character and zone lists are built again.
+#[allow(clippy::type_complexity)]
 pub(super) fn rebuild_lists(
     mut commands: Commands,
     pages: Query<(Entity, &MenuPage)>,
@@ -1045,7 +1046,10 @@ fn char_frame(ui: &mut ChildSpawnerCommands, art: &GlueArt, f: &Handle<Font>, pr
             ));
             backdrop_border(frame, border, NAME_EDGE, FRAME_BORDER);
         } else {
-            frame.spawn((BackgroundColor(FRAME_FILL), crate::glue::widgets::overlay()));
+            frame.spawn((
+                BackgroundColor(FRAME_FILL),
+                crate::survivors::glue::widgets::overlay(),
+            ));
         }
         let title = format!("Characters {}/{MAX_CHARACTERS}", profile.chars.len());
         outlined_text(
@@ -1413,7 +1417,10 @@ fn zone_frame(ui: &mut ChildSpawnerCommands, art: &GlueArt, f: &Handle<Font>, pr
             ));
             backdrop_border(frame, border, NAME_EDGE, FRAME_BORDER);
         } else {
-            frame.spawn((BackgroundColor(FRAME_FILL), crate::glue::widgets::overlay()));
+            frame.spawn((
+                BackgroundColor(FRAME_FILL),
+                crate::survivors::glue::widgets::overlay(),
+            ));
         }
         outlined_text(
             frame,

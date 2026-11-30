@@ -241,17 +241,12 @@ pub(crate) struct LoadingScreen {
     /// `Time::elapsed_secs` at the last raise and at the last wait log line.
     active_since: f32,
     last_wait_log: f32,
-<<<<<<< HEAD
-    /// The avatar's position last frame, to measure a snap (applied in `Input`, a stage earlier).
-    last_pos: Option<Vec3>,
     /// Survivors' pick screen: the screen still raises and clears, and [`Self::covering`] still
     /// says so, but nothing is drawn and no input is taken; the mode veils its own world.
     quiet: bool,
     /// Survivors' full-window art for the place being loaded, drawn edge to edge in place of the
     /// 4:3 backdrop ([`Self::set_wide_art`]).
     wide_art: Option<Handle<Image>>,
-=======
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
 }
 
 impl LoadingScreen {
@@ -260,7 +255,6 @@ impl LoadingScreen {
         self.active
     }
 
-<<<<<<< HEAD
     /// Draw nothing and take no input while up ([`Self::quiet`]), or go back to the full cover.
     pub(crate) fn set_quiet(&mut self, quiet: bool) {
         if self.quiet != quiet {
@@ -278,14 +272,14 @@ impl LoadingScreen {
     /// Whether the cover takes the input: up and not quiet.
     pub(crate) fn swallows_input(&self) -> bool {
         self.active && !self.quiet
-=======
+    }
+
     /// Whether the screen's layer hides the interface's beneath it, so the frame pass calls no
     /// `OnUpdate` (`0x442431`-`0x442437`, `0x4424b9`): up, and not yet let through by our arrival
     /// ([`release_interface_on_arrival`]). The world→glue blackout is no raise of the screen and
     /// hides nothing.
     pub(crate) fn hides_interface(&self) -> bool {
         self.active && !self.blackout && !self.see_through
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
     }
 
     /// An active cover, for tests.
@@ -397,7 +391,6 @@ impl LoadingScreen {
 struct LoadingRoot;
 #[derive(Component)]
 struct LoadingBackdrop;
-<<<<<<< HEAD
 /// The whole window behind the 4:3 area: the wide art, or the backdrop's own 16:9 band, dimmed,
 /// so a wide window shows the place instead of black bars.
 #[derive(Component)]
@@ -405,12 +398,10 @@ struct LoadingWide;
 /// The wide art's shades, top and bottom.
 #[derive(Component)]
 struct LoadingShade;
-=======
 /// The content area: the viewport `0x406a60` fits to the window ([`fit_rect`]). The bar's
 /// fractions are relative to it.
 #[derive(Component)]
 pub(crate) struct LoadingArea;
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
 #[derive(Component)]
 struct LoadingBarFill;
 #[derive(Component)]
@@ -436,11 +427,6 @@ impl Plugin for LoadingScreenPlugin {
             .add_systems(Update, drive_loading_screen.in_set(WorldStage::Present))
             .add_systems(
                 Update,
-<<<<<<< HEAD
-                drive_wide_art
-                    .after(drive_loading_screen)
-                    .in_set(WorldStage::Present),
-=======
                 release_interface_on_arrival
                     .in_set(WorldStage::Present)
                     .before(drive_loading_screen),
@@ -460,7 +446,13 @@ impl Plugin for LoadingScreenPlugin {
                     .after(drive_loading_screen)
                     .after(crate::video::apply_window_mode)
                     .after(crate::video::apply_present_mode),
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
+            )
+            .add_systems(
+                Update,
+                drive_wide_art
+                    .after(drive_loading_screen)
+                    .after(route::draw_route)
+                    .in_set(WorldStage::Present),
             );
         // The cover's input rule, registered here so the two cannot be registered apart.
         input::build(app);
@@ -560,7 +552,6 @@ fn setup_loading_screen(
     let fill = tex("Interface\\Glues\\LoadingBar\\Loading-BarFill.blp").unwrap_or_default();
 
     commands.entity(root).with_children(|root| {
-<<<<<<< HEAD
         root.spawn((
             LoadingWide,
             ImageNode {
@@ -602,15 +593,6 @@ fn setup_loading_screen(
                 ));
             }
         });
-        // One 4:3 area fit to the viewport height and centred; the bar's fractions are relative
-        // to it. Paint order is spawn order: backdrop, tip, fill, border.
-        root.spawn(Node {
-            width: Val::Vh(100.0 * BACKDROP_ASPECT),
-            height: Val::Vh(100.0),
-            position_type: PositionType::Relative,
-            ..default()
-        })
-=======
         // The fitted rect, centred by the root; [`fit_loading_area`] sizes it each frame. The bar's
         // fractions are relative to it. Paint order is spawn order: backdrop, tip, fill, border.
         root.spawn((
@@ -622,7 +604,6 @@ fn setup_loading_screen(
                 ..default()
             },
         ))
->>>>>>> 010f9e49b96c96a4612bd456380e38f2f2074656
         .with_children(|area| {
             // Tinted black until the art resolves.
             area.spawn((
@@ -979,15 +960,7 @@ fn drive_loading_screen(
 
     // --- Progress bar: zero until the snap lands (residency is still the old place's). ---
     if !screen.awaiting_snap {
-        // The sliced in-game UI load is part of what the screen waits for (its clear condition
-        // above), so it is part of what the bar shows: while it is pending, residency fills the
-        // first 80 % and the load's own steps the last 20 %; once it is gone, residency alone —
-        // and the monotonic max below keeps that hand-over from ever moving the bar backwards.
-        let fraction = match entry_ui_pending.as_deref() {
-            Some(ui) => 0.8 * progress.fraction() + 0.2 * ui.fraction(),
-            None => progress.fraction(),
-        };
-        screen.displayed = screen.displayed.max(fraction);
+        screen.displayed = screen.displayed.max(progress.fraction());
     }
     let frac = screen.displayed;
     if let Ok(mut node) = fill.single_mut() {

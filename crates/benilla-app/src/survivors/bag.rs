@@ -15,7 +15,7 @@ use super::enemies::{Enemy, Loot};
 use super::hero::Hero;
 use super::units::{self, flat, Fx, COLOR_SPELL};
 use super::{Rng, Run, Stats};
-use crate::sound::GlueSound;
+use crate::sound::click::GlueSound;
 
 /// The backpack's sixteen slots.
 pub(super) const BAG_SLOTS: usize = 16;
@@ -877,7 +877,9 @@ pub(super) fn drop_items(
     // `WOW_SURVIVORS_LOOT=rich`, for testing: twenty times the drops. Read once: in a browser it
     // is a trip through the page's URL.
     let rich = *rich.get_or_insert_with(|| {
-        crate::webenv::var("WOW_SURVIVORS_LOOT").is_some_and(|v| v == "rich")
+        std::env::var("WOW_SURVIVORS_LOOT")
+            .ok()
+            .is_some_and(|v| v == "rich")
     });
     for d in drops.read() {
         let (coin_p, coin_x, item_p) = if d.boss {
@@ -922,6 +924,7 @@ pub(super) fn drop_items(
 }
 
 /// Pickups in reach fly to the hero, as the gems do.
+#[allow(clippy::type_complexity)]
 pub(super) fn collect_pickups(
     mut commands: Commands,
     time: Res<Time>,
@@ -1014,7 +1017,7 @@ pub(super) fn use_items(
         bag.swift.1 -= dt;
     }
     let Ok((hero, h)) = hero.single() else { return };
-    let mut fired: Vec<&'static UseDef> = bag.queued.drain(..).collect();
+    let mut fired: Vec<&'static UseDef> = std::mem::take(&mut bag.queued);
     let quick = bag.quick();
     for (k, key) in [
         KeyCode::Digit1,

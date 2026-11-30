@@ -1,6 +1,6 @@
 //! The pause and results screens as the game's own dialogs: `GameMenuFrame`'s `UI-DialogBox`
 //! backdrop under its `UI-DialogBox-Header` plaque, with the glue screens' red buttons
-//! ([`crate::glue::widgets::glue_button`]), so they match the pick screen. Built into
+//! ([`crate::survivors::glue::widgets::glue_button`]), so they match the pick screen. Built into
 //! [`PauseRoot`] and [`OverRoot`] once the glue art is in. The pause menu's Settings swaps in a
 //! second dialog, tabbed as 1.12 splits its Video and Sound options: each row writes the engine's
 //! own CVar, which applies it and saves it with the config; the latched display rows are
@@ -17,10 +17,10 @@ use super::hud::{
     PauseRoot, UiAction, DIM_GREY, GOLD_TONE,
 };
 use super::Phase;
-use crate::glue::art::GlueArt;
-use crate::glue::backdrop::{backdrop_border, tiled_bg_node};
-use crate::glue::widgets::{abs, dial_arrow, glue_button, GlueBtnKind, GlueDisabled};
-use crate::glue::GlueClicks;
+use crate::survivors::glue::art::GlueArt;
+use crate::survivors::glue::backdrop::{backdrop_border, tiled_bg_node};
+use crate::survivors::glue::widgets::{abs, dial_arrow, glue_button, GlueBtnKind, GlueDisabled};
+use crate::survivors::glue::GlueClicks;
 
 /// `GameMenuFrame`'s width, widened to the glue buttons.
 const PAUSE_W: f32 = 240.0;
@@ -200,9 +200,14 @@ const CHOICES: [Choice; 11] = [
 
 const DISPLAY_MODES: [&str; 3] = ["Fullscreen", "Windowed", "Maximized"];
 
+/// A CVar's applied value as a number.
+fn cvar_num(cvars: &crate::cvars::Cvars, name: &str) -> Option<f32> {
+    cvars.get(name).and_then(|v| v.trim().parse().ok())
+}
+
 /// The stop nearest a CVar's value.
 fn stop_of(cvars: &crate::cvars::Cvars, c: &Choice) -> usize {
-    let now = cvars.num(c.cvar).unwrap_or(0.0);
+    let now = cvar_num(cvars, c.cvar).unwrap_or(0.0);
     (0..c.stops.len())
         .min_by(|&a, &b| {
             let d = |i: usize| (c.stops[i].0.parse::<f32>().unwrap_or(0.0) - now).abs();
@@ -312,7 +317,7 @@ pub(super) fn build_panels(
     assets: Option<ResMut<benilla_assets::WorldAssets>>,
     mut art: ResMut<GlueArt>,
     mut images: ResMut<Assets<Image>>,
-    mut add_mats: ResMut<Assets<crate::glue::add_material::AddUiMaterial>>,
+    mut add_mats: ResMut<Assets<crate::survivors::glue::add_material::AddUiMaterial>>,
     font: Res<HudFont>,
 ) {
     if pause.is_empty() && over.is_empty() {
@@ -738,7 +743,7 @@ pub(super) fn settings(
     }
     // A volume steps by a tenth, as the Sound panel's sliders do.
     let volume = |cvars: &crate::cvars::Cvars, i: usize| {
-        cvars.num(VOLUMES[i].1).unwrap_or(1.0).clamp(0.0, 1.0)
+        cvar_num(cvars, VOLUMES[i].1).unwrap_or(1.0).clamp(0.0, 1.0)
     };
     for (e, step) in &steps {
         if !clicks.hit(e) {
@@ -953,12 +958,12 @@ pub(super) fn bag_input(
     button: Query<Entity, With<super::hud::BackpackButton>>,
     cells: Query<(Entity, &BagCell)>,
     actions: Query<(Entity, &UiAction)>,
-    mut sounds: MessageWriter<crate::sound::GlueSound>,
+    mut sounds: MessageWriter<crate::sound::click::GlueSound>,
 ) {
     let pressed = button.iter().any(|e| clicks.hit(e));
     match *phase.get() {
         Phase::Playing if keys.just_pressed(KeyCode::KeyB) || pressed => {
-            sounds.write(crate::sound::GlueSound("igBackPackOpen"));
+            sounds.write(crate::sound::click::GlueSound("igBackPackOpen"));
             open.0 = true;
             next.set(Phase::Paused);
             return;
@@ -968,7 +973,7 @@ pub(super) fn bag_input(
                 .iter()
                 .any(|(e, a)| *a == UiAction::CloseBag && clicks.hit(e));
             if close || keys.just_pressed(KeyCode::KeyB) || keys.just_pressed(KeyCode::Escape) {
-                sounds.write(crate::sound::GlueSound("igBackPackClose"));
+                sounds.write(crate::sound::click::GlueSound("igBackPackClose"));
                 open.0 = false;
                 next.set(Phase::Playing);
                 return;
@@ -1018,7 +1023,7 @@ pub(super) fn keep_camera(
 ) {
     use super::hero::CamMode;
     let Some(last) = *seen else {
-        let saved = settings_path().and_then(|p| crate::local_state::read_to_string(&p).ok());
+        let saved = settings_path().and_then(|p| std::fs::read_to_string(&p).ok());
         let free = saved.is_some_and(|t| t.lines().any(|l| l.trim() == "camera free"));
         if free && rig.mode == CamMode::Fixed {
             rig.toggle_mode();

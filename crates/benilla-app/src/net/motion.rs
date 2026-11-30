@@ -18,6 +18,8 @@ mod tests;
 pub(crate) use facing::drive_display_facing;
 pub(in crate::net) use facing::DisplayFacing;
 pub(crate) use facing::FacingStep;
+// Warcraft Survivors' units, whose facing their own logic writes.
+pub(crate) use facing::ScriptedFacing;
 pub(in crate::net) use facing::{resolve_facing, set_raw_facing, smoothed};
 pub(crate) use modes::UnitMoveModes;
 pub(in crate::net) use modes::ROOT_APPLY_WIPE;
