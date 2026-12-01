@@ -43,10 +43,8 @@ const MAX_RENDER_AXIS: u32 = 8192;
 impl Default for RenderScale {
     /// `$WOW_RENDER_SCALE` overrides the default for the session only, never into `config.toml`.
     fn default() -> Self {
-        // Through `webenv` so the browser build has the same lever as `?render_scale=0.75` — the
-        // one knob that matters there: the world is GPU-bound at a 2560×1600 DPR-scaled canvas on
-        // an iGPU (87 fps → 154 fps at ~40 % of the pixels, measured 2026-08-29).
-        let scale = crate::webenv::var("WOW_RENDER_SCALE")
+        let scale = std::env::var("WOW_RENDER_SCALE")
+            .ok()
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|v| v.is_finite())
             .map_or(1.0, |v| {
@@ -253,7 +251,10 @@ pub(crate) struct WorldBackdropPlugin;
 
 /// Render scale's change callback, clamped to [`RENDER_SCALE_RANGE`]; the backdrop and the
 /// camera's factor follow together on the next frame.
-pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut scale: ResMut<RenderScale>) {
+pub(crate) fn on_cvar(
+    ev: &crate::cvars::CvarChanged,
+    mut scale: bevy::prelude::Mut<'_, RenderScale>,
+) {
     if ev.is("renderScale") {
         scale.0 = ev
             .num()
@@ -263,12 +264,14 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut scale: ResMut<Rende
 
 impl Plugin for WorldBackdropPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(on_cvar);
         app.init_resource::<RenderScale>()
             .add_systems(Startup, setup_backdrop)
             .add_systems(
                 Update,
-                (track_render_size, retarget_world_camera, claim_backdrop).chain(),
+                (track_render_size, retarget_world_camera, claim_backdrop)
+                    .chain()
+                    // After the calls, whose `renderScale` callback writes the knob.
+                    .after(crate::vm_pass::VmPass::End),
             );
     }
 }

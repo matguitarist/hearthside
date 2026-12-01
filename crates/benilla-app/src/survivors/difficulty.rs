@@ -20,9 +20,9 @@ use super::menu::{DeleteOpen, MenuBuilt, MenuStep};
 use super::profile::Profile;
 use super::units::{self, flat, Fx, Marks, COLOR_HURT};
 use super::{Phase, Rng, Run, Selection};
-use crate::glue::art::GlueArt;
-use crate::glue::widgets::{glue_button, GlueBtnKind};
-use crate::glue::GlueClicks;
+use crate::survivors::glue::art::GlueArt;
+use crate::survivors::glue::widgets::{glue_button, GlueBtnKind};
+use crate::survivors::glue::GlueClicks;
 
 /// The hardest keystone level.
 pub(super) const MAX: u8 = 20;
@@ -162,7 +162,10 @@ impl Affix {
 
 /// The week since the first Tuesday reset (15:00 UTC), as the affixes turn over.
 pub(super) fn week() -> u64 {
-    if let Some(w) = crate::webenv::var("WOW_SURVIVORS_WEEK").and_then(|v| v.trim().parse().ok()) {
+    if let Some(w) = std::env::var("WOW_SURVIVORS_WEEK")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+    {
         return w;
     }
     // 1970-01-06 was a Tuesday.
@@ -219,7 +222,8 @@ pub(super) fn enemy_scale(run: &Run, boss: bool) -> (f32, f32) {
 fn forced() -> Option<u8> {
     static FORCED: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
     *FORCED.get_or_init(|| {
-        crate::webenv::var("WOW_SURVIVORS_DIFFICULTY")
+        std::env::var("WOW_SURVIVORS_DIFFICULTY")
+            .ok()
             .and_then(|v| v.trim().parse::<u8>().ok())
             .map(|d| d.min(MAX))
     })
@@ -233,7 +237,7 @@ pub(super) fn plugin(app: &mut App) {
                 .chain()
                 .after(super::menu::build_menu)
                 .after(super::menu::menu_clicks)
-                .before(crate::glue::GlueVisuals),
+                .before(crate::survivors::glue::GlueVisuals),
         )
         .add_systems(
             Update,
@@ -1081,7 +1085,7 @@ fn difficulty(
         Query<(&AffixName, &mut TextColor), Without<AffixFrom>>,
     )>,
     mut synced: Local<Option<(usize, Option<usize>, u32)>>,
-    mut sounds: MessageWriter<crate::sound::GlueSound>,
+    mut sounds: MessageWriter<crate::sound::click::GlueSound>,
 ) {
     if *phase.get() != Phase::Menu {
         open.0 = false;
@@ -1148,10 +1152,10 @@ fn difficulty(
     if let Some(d) = pick.filter(|&d| d <= top || forced().is_some()) {
         selection.difficulty = d;
         profile.set_difficulty(map, d);
-        sounds.write(crate::sound::GlueSound("igMainMenuOptionCheckBoxOn"));
+        sounds.write(crate::sound::click::GlueSound("igMainMenuOptionCheckBoxOn"));
     }
     if open.0 != was {
-        sounds.write(crate::sound::GlueSound(if open.0 {
+        sounds.write(crate::sound::click::GlueSound(if open.0 {
             "igMainMenuOpen"
         } else {
             "igMainMenuClose"

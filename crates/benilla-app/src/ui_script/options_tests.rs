@@ -1,7 +1,9 @@
 //! Benilla's options window (`OptionsFrame.xml`): the shell, the search and scroll, and every
 //! page's rows against the real CVar set, the saved option globals and the API rows.
 
-use benilla_ui::script::{QuadContent, SoundRequest, UiScript, WornDisplay};
+use benilla_ui::script::{
+    QuadContent, SoundRequest, TutorialCall, UiScript, WornDisplay, WornDisplaySet,
+};
 
 /// The options window and the game menu over the manifest slice they need.
 fn harness() -> UiScript {
@@ -17,6 +19,8 @@ fn harness_on(s: UiScript) -> UiScript {
 /// [`harness_on`] with a page's `definers` merged in: the files its rows read, each loaded once
 /// and in the production order.
 fn harness_with(mut s: UiScript, definers: &[&str]) -> UiScript {
+    // No engine: what `UIParent`'s `OnUpdate` calls each tick is kept.
+    s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     const WINDOW: &[&str] = &[
         "Interface\\FrameXML\\GlobalStrings.lua",
@@ -52,9 +56,9 @@ fn harness_with(mut s: UiScript, definers: &[&str]) -> UiScript {
             super::test_ui::load_ui(&s, file);
         }
     }
-    // The app's post-load pass: `BuffFrame_OnLoad` never pitches the buff rows, and the stock arm
-    // that does waits for `VARIABLES_LOADED` (`UIOptionsFrame.lua:206`).
-    super::manifest::apply_buff_durations(&s).unwrap();
+    // `BuffFrame_OnLoad` never pitches the buff rows; the stock arm that does waits for
+    // `VARIABLES_LOADED` (`UIOptionsFrame.lua:206`).
+    s.fire_event("VARIABLES_LOADED", vec![]);
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     s
 }
@@ -112,6 +116,46 @@ fn controls_is_the_default_category_and_the_title_reads_it() {
         "Action Bars"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
+/// The page body is the ScrollFrame's scroll child, which its HIGHLIGHT callback draws at the
+/// ScrollFrame's level (`0x787220`); the bar's trough sits at that level too, so the body and the
+/// bar, a level up, both draw over it.
+#[test]
+fn the_page_body_and_its_bar_draw_over_the_bar_trough() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = harness();
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.resolve();
+    s.tick(0.05);
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return BenillaOptionsFrameContainerScrollBarTrough:IsVisible() == 1")
+            .unwrap(),
+        "the Controls page scrolls, so its trough shows"
+    );
+    let quads = s.extract();
+    let zs = |pick: &dyn Fn(&str) -> bool| -> Vec<u128> {
+        quads
+            .iter()
+            .filter(|q| s.quad_owner_name(q.target).is_some_and(|n| pick(&n)))
+            .map(|q| q.z)
+            .collect()
+    };
+    let trough = zs(&|n| n == "BenillaOptionsFrameContainerScrollBarTrough");
+    let body = zs(&|n| n.starts_with("BenillaOptionsFrameContainerBody"));
+    let bar =
+        zs(&|n| n.starts_with("BenillaOptionsFrameContainerScrollBar") && !n.ends_with("Trough"));
+    let top = *trough.iter().max().expect("the trough draws");
+    assert!(!body.is_empty() && !bar.is_empty());
+    assert!(
+        body.iter().all(|&z| z > top),
+        "the body draws over the trough"
+    );
+    assert!(
+        bar.iter().all(|&z| z > top),
+        "the bar draws over the trough"
+    );
 }
 
 /// The selection survives a close and reopen: the OnShow re-applies the last category.
@@ -176,12 +220,12 @@ fn the_selected_row_wears_the_gold_wash_and_hover_runs_blue() {
     s.run("BENILLA_ERA_WINDOW_SCALE = 1").unwrap();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
 
-    assert_eq!(
+    benilla_ui::assert_near!(
         s.eval::<f64>("return BenillaOptionsFrameCategoryListRowControlsBg:GetWidth()")
             .unwrap(),
         187.0
     );
-    assert_eq!(
+    benilla_ui::assert_near!(
         s.eval::<f64>("return BenillaOptionsFrameCategoryListRowControlsBg:GetHeight()")
             .unwrap(),
         21.0
@@ -195,11 +239,15 @@ fn the_selected_row_wears_the_gold_wash_and_hover_runs_blue() {
                 QuadContent::Texture {
                     path: Some(p),
                     color,
-                    additive,
+                    blend,
                     ..
-                } if p.contains("UI-QuestLogTitleHighlight") => {
-                    q.rect.map(|r| (r, color.unwrap_or([1.0; 4]), *additive))
-                }
+                } if p.contains("UI-QuestLogTitleHighlight") => q.rect.map(|r| {
+                    (
+                        r,
+                        color.unwrap_or([1.0; 4]),
+                        *blend == benilla_ui::script::BlendMode::Add,
+                    )
+                }),
                 _ => None,
             })
             .collect()
@@ -211,7 +259,7 @@ fn the_selected_row_wears_the_gold_wash_and_hover_runs_blue() {
     };
 
     let before = washes(&mut s);
-    assert_eq!(
+    benilla_ui::assert_near!(
         before.len(),
         1,
         "exactly one wash shows: the locked selection"
@@ -222,7 +270,7 @@ fn the_selected_row_wears_the_gold_wash_and_hover_runs_blue() {
     s.run("BenillaOptionsFrameCategoryListRowAudio:Click()")
         .unwrap();
     let after = washes(&mut s);
-    assert_eq!(after.len(), 1, "the wash moved, not multiplied");
+    benilla_ui::assert_near!(after.len(), 1, "the wash moved, not multiplied");
     assert!(gold(&after[0].1), "still the gold tint: {:?}", after[0].1);
     assert!(
         after[0].0.top < before[0].0.top,
@@ -248,13 +296,13 @@ fn the_selected_row_wears_the_gold_wash_and_hover_runs_blue() {
     };
     s.mouse_move(cx, cy);
     let hovered = washes(&mut s);
-    assert_eq!(
+    benilla_ui::assert_near!(
         hovered.len(),
         2,
         "hover adds its wash beside the locked gold"
     );
-    assert_eq!(hovered.iter().filter(|w| gold(&w.1)).count(), 1);
-    assert_eq!(
+    benilla_ui::assert_near!(hovered.iter().filter(|w| gold(&w.1)).count(), 1);
+    benilla_ui::assert_near!(
         hovered.iter().filter(|w| blue(&w.1)).count(),
         1,
         "the hover tint is 1.14's steel-blue: {:?}",
@@ -263,7 +311,7 @@ fn the_selected_row_wears_the_gold_wash_and_hover_runs_blue() {
 
     s.mouse_move(5.0, 5.0);
     let left = washes(&mut s);
-    assert_eq!(left.len(), 1);
+    benilla_ui::assert_near!(left.len(), 1);
     assert!(gold(&left[0].1));
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
@@ -311,7 +359,7 @@ fn the_ground_dim_draws_over_the_tile_and_clear_of_the_rope() {
     let ground = quads
         .iter()
         .position(|q| match &q.content {
-            QuadContent::Backdrop { path, .. } => path.contains("UI-DialogBox-Background"),
+            QuadContent::Texture { path: Some(p), .. } => p.contains("UI-DialogBox-Background"),
             _ => false,
         })
         .expect("the window still wears the 1.14 dialog ground");
@@ -347,6 +395,11 @@ fn search_reflows_live_rows_and_restores_the_page() {
     let authored_top: f32 = s
         .eval("return BenillaOptionsFrameContainerBodyAudioRowMaster:GetTop()")
         .unwrap();
+    // The clear button's icon rests at half alpha, set by its `OnLoad`: no region reads `alpha=`.
+    let icon: f32 = s
+        .eval("return BenillaOptionsFrameSearchBoxClearButtonIcon:GetAlpha()")
+        .unwrap();
+    assert!((icon - 0.5).abs() < 0.01, "the clear icon at rest: {icon}");
 
     s.run("BenillaOptionsFrameSearchBox:SetText(\"music\")")
         .unwrap();
@@ -617,7 +670,8 @@ fn a_slider_rows_readout_sits_on_its_labels_line() {
 
 /// A VM with the real registered CVar set, before any XML loads, as the app boots.
 fn audio_harness() -> UiScript {
-    let s = UiScript::new().unwrap();
+    let mut s = UiScript::new().unwrap();
+    s.keep_calls();
     s.register_cvars(crate::cvars::registered_pairs());
     s
 }
@@ -636,6 +690,8 @@ fn combat_harness() -> UiScript {
 fn interface_harness() -> UiScript {
     let mut s = audio_harness();
     s.set_screen_size(1024.0, 768.0);
+    // No host: the tutorial row's calls are kept for the tests to read, not applied.
+    s.keep_calls();
     harness_with(
         s,
         &[
@@ -1346,14 +1402,17 @@ fn the_nameplates_page_toggles_the_unit_name_cvars() {
             "{row} defaults unchecked"
         );
     }
-    // The name rows at the reference's registered defaults: player "1", NPC and own "0".
-    assert!(
-        s.eval::<bool>(
-            "return BenillaOptionsFrameContainerBodyNameplatesRowPlayerNamesCheck:GetChecked()"
-        )
-        .unwrap(),
-        "Player Names defaults checked"
-    );
+    // The name rows at the reference's registered defaults: player, guild and titles "1", NPC and
+    // own "0".
+    for row in ["RowPlayerNames", "RowGuildNames", "RowPlayerTitles"] {
+        assert!(
+            s.eval::<bool>(&format!(
+                "return BenillaOptionsFrameContainerBodyNameplates{row}Check:GetChecked()"
+            ))
+            .unwrap(),
+            "{row} defaults checked"
+        );
+    }
     for row in ["RowNpcNames", "RowOwnName"] {
         assert!(
             !s.eval::<bool>(&format!(
@@ -1682,9 +1741,15 @@ fn defaults_resets_the_graphics_page_to_registered_defaults() {
         changes.contains(&("farclip".to_string(), "350".to_string())),
         "{changes:?}"
     );
+    // The Brightness row restores through `SetGamma(0)`, which writes `"%f"` of `1 - 0`
+    // (`0x4891f0`): "1.000000" against the registered "1.0".
+    assert!(
+        changes.contains(&("gamma".to_string(), "1.000000".to_string())),
+        "{changes:?}"
+    );
     assert_eq!(
         changes.len(),
-        2,
+        3,
         "only the default writes queue — never the dead pending: {changes:?}"
     );
     // 357, not 350: the registered 350 is off the reference's 177 + n * 60 ladder
@@ -1850,7 +1915,13 @@ fn defaults_resets_the_controls_page_to_registered_defaults() {
         changes.contains(&("autoLootDefault".to_string(), "0".to_string())),
         "{changes:?}"
     );
-    assert_eq!(changes.len(), 2, "only the moved values queue: {changes:?}");
+    // The Mouse Look Speed row's pitch twin is written as the stock save writes it,
+    // `sliderValue/2` as a number (`UIOptionsFrame.lua:355-356`): "90" over the registered "90.0".
+    assert!(
+        changes.contains(&("cameraPitchMoveSpeed".to_string(), "90".to_string())),
+        "{changes:?}"
+    );
+    assert_eq!(changes.len(), 3, "only the moved values queue: {changes:?}");
     assert!(
         !s.eval::<bool>(
             "return BenillaOptionsFrameContainerBodyControlsRowStickyTargetCheck:GetChecked()"
@@ -1904,16 +1975,23 @@ fn a_broad_search_scrolls_the_page_instead_of_overflowing_it() {
             "{f} stays away while the page fits"
         );
     }
-    let page_h: f32 = s
-        .eval("return BenillaOptionsFrameContainerScroll:GetHeight()")
+    // The page rect in the window's units, from its edges: the scroll is sized by its anchors,
+    // so its `GetWidth`/`GetHeight` answer the span before the window's scale divides it.
+    let (page_w, page_h): (f32, f32) = s
+        .eval(
+            "local sf = BenillaOptionsFrameContainerScroll \
+             return sf:GetRight() - sf:GetLeft(), sf:GetTop() - sf:GetBottom()",
+        )
+        .unwrap();
+    let (body_w, body_h): (f32, f32) = s
+        .eval(
+            "return BenillaOptionsFrameContainerBody:GetWidth(), \
+             BenillaOptionsFrameContainerBody:GetHeight()",
+        )
         .unwrap();
     assert!(
-        (s.eval::<f32>("return BenillaOptionsFrameContainerBody:GetHeight()")
-            .unwrap()
-            - page_h)
-            .abs()
-            < 0.5,
-        "the body is the page rect when nothing overflows"
+        (body_w - page_w).abs() < 0.5 && (body_h - page_h).abs() < 0.5,
+        "the body is the page rect when nothing overflows: {body_w}x{body_h} vs {page_w}x{page_h}"
     );
 
     s.run("BenillaOptionsFrameSearchBox:SetText(\"e\")")
@@ -2111,7 +2189,8 @@ fn hover_label(s: &mut UiScript, frame: &str) {
 
 /// Scroll `frame` into the page's rect: past the fold a row is clipped and cannot be hovered.
 fn scroll_into_view(s: &mut UiScript, frame: &str) {
-    s.resolve();
+    // The page's fit and the range it marks land in the walk.
+    settle(s);
     s.run(&format!(
         "local sf = BenillaOptionsFrameContainerScroll \
          local range = sf:GetVerticalScrollRange() \
@@ -2252,7 +2331,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     let src = chain
         .read_file("Interface\\FrameXML\\GlobalStrings.lua")
         .expect("GlobalStrings.lua in the chain");
-    let strings = UiScript::new().expect("VM");
+    let mut strings = UiScript::new().expect("VM");
+    strings.keep_calls();
     strings
         .run(&String::from_utf8_lossy(&src))
         .expect("GlobalStrings runs clean");
@@ -2314,9 +2394,9 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
         );
         checked += 1;
     }
-    // 83 rows less the three untipped below; four of the 80 carry a `BENILLA_` key, and a dropdown
+    // 84 rows less the three untipped below; four of the 81 carry a `BENILLA_` key, and a dropdown
     // row is checked on the key it wears at rest.
-    assert_eq!(checked, 80, "every tipped row carries a live key");
+    assert_eq!(checked, 81, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -2412,8 +2492,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
             s.errors()
         );
     }
-    // Every tipped row: the same 80 the key census counts.
-    assert_eq!(raised, 80, "every row but Auto Loot raises a description");
+    // Every tipped row: the same 81 the key census counts.
+    assert_eq!(raised, 81, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a
@@ -2718,6 +2798,7 @@ fn the_action_bars_page_locks_the_real_bar() {
             action: 111,
             count: 0,
             consumable: false,
+            use_spell: None,
         }),
     );
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
@@ -2800,8 +2881,9 @@ fn the_interface_page_writes_the_three_stock_globals() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// The picker is dead while the switch is off (`UIOptionsFrame.lua:697-701`), both rows run
-/// `TargetofTarget_Update` on a write, and the five entries are the reference's, in its order.
+/// The picker is dead while the switch is off (`UIOptionsFrame.lua:697-701`), both rows only write
+/// their globals, as 1.12's options do (`UIOptionsFrame.lua:65`), and the five entries are the
+/// reference's, in its order.
 #[test]
 fn the_target_of_target_rows_gate_each_other_and_write_their_globals() {
     benilla_formats::wow_data_or_skip!();
@@ -2856,13 +2938,11 @@ fn the_target_of_target_rows_gate_each_other_and_write_their_globals() {
     );
     assert!(
         s.eval::<bool>(
-            "return BenillaOptionsFrameContainerBodyInterfaceRowTargetOfTarget.applyFunc \
-                 == \"TargetofTarget_Update\" \
-             and BenillaOptionsFrameContainerBodyInterfaceRowTargetOfTargetMode.applyFunc \
-                 == \"TargetofTarget_Update\""
+            "return BenillaOptionsFrameContainerBodyInterfaceRowTargetOfTarget.applyFunc == nil \
+             and BenillaOptionsFrameContainerBodyInterfaceRowTargetOfTargetMode.applyFunc == nil"
         )
         .unwrap(),
-        "both rows re-decide the frame when they are written"
+        "the frames' own OnUpdates re-decide the frame, as in 1.12"
     );
 
     s.run("BenillaOptionsFrameContainerBodyInterfaceRowTargetOfTargetModeDropdownButton:Click()")
@@ -2897,9 +2977,56 @@ fn the_target_of_target_rows_gate_each_other_and_write_their_globals() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// With a target's target up, the switch raises nothing and the frame follows on the next frame,
+/// from `TargetFrame_OnUpdate` and `TargetofTarget_OnUpdate` (`TargetFrame.lua:492-501`). Run from
+/// the row, `TargetofTarget_Update` refreshed the row's own debuffs (`RefreshBuffs(this, …)`,
+/// `TargetFrame.lua:538`) and raised `BuffFrame.lua:281: attempt to index local 'debuffBorder'`.
+#[test]
+fn the_target_of_target_switch_leaves_the_frame_to_its_own_updates() {
+    use benilla_ui::script::UnitState;
+    benilla_formats::wow_data_or_skip!();
+    let mut s = interface_harness();
+    let unit = |name: &str, guid: u64| UnitState {
+        exists: true,
+        is_connected: true,
+        name: Some(name.into()),
+        guid,
+        health: 80,
+        max_health: 100,
+        level: 60,
+        ..UnitState::default()
+    };
+    s.set_unit("player", Some(unit("Tri", 0x100)));
+    s.set_unit("target", Some(unit("Kobold Miner", 0x200)));
+    s.set_unit("targettarget", Some(unit("Tri", 0x100)));
+    s.fire_event("PLAYER_TARGET_CHANGED", vec![]);
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
+        .unwrap();
+    let shown = |s: &mut UiScript| {
+        s.eval::<bool>("return TargetofTargetFrame:IsShown() and true or false")
+            .unwrap()
+    };
+
+    s.run("BenillaOptionsFrameContainerBodyInterfaceRowTargetOfTargetCheck:Click()")
+        .unwrap();
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    s.tick(0.016);
+    assert!(
+        shown(&mut s),
+        "on: the target frame's OnUpdate brings it up"
+    );
+
+    s.run("BenillaOptionsFrameContainerBodyInterfaceRowTargetOfTargetCheck:Click()")
+        .unwrap();
+    s.tick(0.016);
+    assert!(!shown(&mut s), "off: its own OnUpdate takes it down");
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
 /// Show Cloak and Show Helm are bits of the character's `PLAYER_FLAGS`, read and written through
-/// 1.12's `func`/`setFunc` pair (`UIOptionsFrame.lua:18-19`). The getter follows the click before
-/// the server answers: the wire verb is a blind flip, so a second click must see the new state.
+/// 1.12's `func`/`setFunc` pair (`UIOptionsFrame.lua:18-19`). The getter reads the bit, so the row
+/// follows the server's answer, not the click (`0x48dd8b`).
 #[test]
 fn the_equipment_display_rows_read_and_write_through_the_api_not_a_store() {
     benilla_formats::wow_data_or_skip!();
@@ -2907,66 +3034,45 @@ fn the_equipment_display_rows_read_and_write_through_the_api_not_a_store() {
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
         .unwrap();
+    let checked = |s: &mut UiScript, row: &str| {
+        s.eval::<bool>(&format!(
+            "return BenillaOptionsFrameContainerBodyInterface{row}Check:GetChecked() and true or false"
+        ))
+        .unwrap()
+    };
 
     // Both ship shown, the reference's hand-written default (`UIOptionsFrame.lua:631-634`).
     for row in ["RowShowHelm", "RowShowCloak"] {
-        assert!(
-            s.eval::<bool>(&format!(
-                "return BenillaOptionsFrameContainerBodyInterface{row}Check:GetChecked() and true or false"
-            ))
-            .unwrap(),
-            "{row} reads the API"
-        );
+        assert!(checked(&mut s, row), "{row} reads the API");
     }
 
     let _ = s.take_cvar_changes();
-    let _ = s.take_worn_display_toggles();
+    let _ = s.take_worn_display_sets();
     s.run("BenillaOptionsFrameContainerBodyInterfaceRowShowHelmCheck:Click()")
         .unwrap();
     assert_eq!(
-        s.take_worn_display_toggles(),
-        vec![WornDisplay::Helm],
-        "the click is a CMSG_TOGGLE_HELM intent, not a stored value"
+        s.take_worn_display_sets(),
+        vec![WornDisplaySet {
+            piece: WornDisplay::Helm,
+            show: false
+        }],
+        "the click is a ShowHelm(0) ask, not a stored value"
     );
     assert!(
         s.take_cvar_changes().is_empty(),
         "an API row must not touch the CVar table"
     );
-    assert!(
-        !s.eval::<bool>("return ShowingHelm() and true or false")
-            .unwrap(),
-        "the getter follows the click at once — the server has not answered yet"
-    );
-    assert!(
-        s.eval::<bool>("return ShowingCloak() and true or false")
-            .unwrap(),
-        "and the other slot is a different bit"
-    );
 
+    // The server answers with HIDE_HELM set; the revisit re-asks the getter.
+    s.set_worn_display(false, true);
     s.run("BenillaOptionsFrameCategoryListRowAudio:Click()")
         .unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
         .unwrap();
+    assert!(!checked(&mut s, "RowShowHelm"), "the bit says hidden");
     assert!(
-        !s.eval::<bool>(
-            "return BenillaOptionsFrameContainerBodyInterfaceRowShowHelmCheck:GetChecked() \
-             and true or false"
-        )
-        .unwrap(),
-        "the revisit re-asks the getter"
-    );
-
-    // A descriptor edge that disagrees wins over the optimistic flip.
-    s.set_worn_display(true, true);
-    s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
-        .unwrap();
-    assert!(
-        s.eval::<bool>(
-            "return BenillaOptionsFrameContainerBodyInterfaceRowShowHelmCheck:GetChecked() \
-             and true or false"
-        )
-        .unwrap(),
-        "the server said the helm is shown, so the row says so"
+        checked(&mut s, "RowShowCloak"),
+        "and the other slot is a different bit"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
@@ -2992,13 +3098,15 @@ fn show_tutorials_reads_the_bank_and_writes_through_clear_and_reset() {
     );
 
     let _ = s.take_cvar_changes();
-    let _ = s.take_tutorial_clears();
-    let _ = s.take_tutorial_resets();
+    let _ = s.take_tutorial_calls();
 
     s.run("BenillaOptionsFrameContainerBodyInterfaceRowShowTutorialsCheck:Click()")
         .unwrap();
-    assert_eq!(s.take_tutorial_clears(), 1, "off clears the bank");
-    assert_eq!(s.take_tutorial_resets(), 0);
+    assert_eq!(
+        s.take_tutorial_calls(),
+        [TutorialCall::Clear],
+        "off clears the bank"
+    );
     assert!(
         s.take_cvar_changes().is_empty(),
         "there is no tutorial CVar in 1.12 — the row must not invent one"
@@ -3021,8 +3129,11 @@ fn show_tutorials_reads_the_bank_and_writes_through_clear_and_reset() {
 
     s.run("BenillaOptionsFrameContainerBodyInterfaceRowShowTutorialsCheck:Click()")
         .unwrap();
-    assert_eq!(s.take_tutorial_resets(), 1, "on resets the bank");
-    assert_eq!(s.take_tutorial_clears(), 0);
+    assert_eq!(
+        s.take_tutorial_calls(),
+        [TutorialCall::Reset],
+        "on resets the bank"
+    );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -3036,48 +3147,48 @@ fn a_no_op_write_does_not_re_arm_the_tutorials() {
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
         .unwrap();
-    let _ = s.take_tutorial_clears();
-    let _ = s.take_tutorial_resets();
+    let _ = s.take_tutorial_calls();
 
     // Defaults writes "1" over a row that already reads "1".
     s.run("BenillaOptionsFrameContainerDefaults:Click()")
         .unwrap();
     assert_eq!(
-        (s.take_tutorial_resets(), s.take_tutorial_clears()),
-        (0, 0),
+        s.take_tutorial_calls(),
+        [],
         "the guard held: no bank write for a value that had not moved"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// The setter is a set over a wire verb that toggles, so Defaults flips only the row that moved.
+/// Defaults asks both rows to show; the host's live bit test sends a toggle for the one that
+/// differs alone (`0x5ee6c4`).
 #[test]
-fn defaults_sends_a_flip_only_for_the_row_that_moved() {
+fn defaults_asks_both_pieces_to_show() {
     benilla_formats::wow_data_or_skip!();
     let mut s = interface_harness();
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
     s.run("BenillaOptionsFrameCategoryListRowInterface:Click()")
         .unwrap();
-    s.run("BenillaOptionsFrameContainerBodyInterfaceRowShowCloakCheck:Click()")
-        .unwrap();
-    let _ = s.take_worn_display_toggles();
-    assert!(!s
-        .eval::<bool>("return ShowingCloak() and true or false")
-        .unwrap());
+    s.set_worn_display(true, false);
+    let _ = s.take_worn_display_sets();
 
     s.run("BenillaOptionsFrameContainerDefaults:Click()")
         .unwrap();
+    let mut asked = s.take_worn_display_sets();
+    asked.sort_by_key(|a| a.piece == WornDisplay::Helm);
     assert_eq!(
-        s.take_worn_display_toggles(),
-        vec![WornDisplay::Cloak],
-        "only the cloak had moved"
+        asked,
+        vec![
+            WornDisplaySet {
+                piece: WornDisplay::Cloak,
+                show: true
+            },
+            WornDisplaySet {
+                piece: WornDisplay::Helm,
+                show: true
+            },
+        ]
     );
-    assert!(s
-        .eval::<bool>("return ShowingCloak() and true or false")
-        .unwrap());
-    assert!(s
-        .eval::<bool>("return ShowingHelm() and true or false")
-        .unwrap());
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -3539,6 +3650,9 @@ fn a_saved_hover_delay_is_applied_when_the_variables_land() {
 fn the_status_bar_text_row_pins_the_numerals_the_moment_it_is_clicked() {
     benilla_formats::wow_data_or_skip!();
     let mut s = interface_harness();
+    // The login's `UPDATE_FACTION` shows the strip the load hid while `UnitXPMax` was 0
+    // (`ReputationWatchBar_Update`); a hidden strip's `OnValueChanged` returns at once.
+    s.fire_event("UPDATE_FACTION", vec![]);
     // A real span first: the bar's update hides the numerals while `valueMax` is 0.
     s.set_player_xp(1000, 10000);
     s.run("this = MainMenuExpBar; MainMenuExpBar_Update()")
@@ -3619,7 +3733,7 @@ fn the_mouse_sensitivity_slider_snaps_to_the_reference_step() {
         .unwrap();
     assert_eq!(
         s.eval::<String>("return GetCVar(\"mousespeed\")").unwrap(),
-        "1"
+        "1.0"
     );
     assert_eq!(
         s.eval::<String>(
@@ -3687,7 +3801,7 @@ fn the_max_camera_distance_slider_stores_a_factor_and_reads_out_yards() {
     assert_eq!(
         s.eval::<String>("return GetCVar(\"cameraDistanceMaxFactor\")")
             .unwrap(),
-        "1"
+        "1.0"
     );
     assert_eq!(
         s.eval::<String>(
@@ -3987,6 +4101,7 @@ impl benilla_ui::script::TextMeasure for SteppedFont {
 fn the_two_option_tabs_fit_their_labels_at_the_drawn_scale() {
     benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
+    s.keep_calls();
     s.set_text_measurer(Box::new(SteppedFont(6.0)));
     let mut s = harness_on(s);
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
@@ -4069,13 +4184,6 @@ fn without_a_seated_measurer_the_same_fit_reads_zero() {
 // nothing and reads back nil, so its box would offer a setting benilla does not have. A CVar is
 // registered only once something reads it.
 const UNBACKED_REFERENCE_CVARS: &[(&str, &str)] = &[
-    (
-        "UnitNamePlayerPVPTitle",
-        "the PvP rank prefix on the overhead name line — slot a4 of `0x608f50`, bit `0x20` of the \
-         same mask, resolved by `0x609370` through the `PVP_RANK_%d_%d` GlobalStrings key. Blocked \
-         one step further back than its guild twin: the rank byte streams, but the key's second \
-         index is a FACTION SIDE that `ui_unit` does not resolve for an arbitrary player yet",
-    ),
     // No slider CVar may land here: `UIOptionsFrame_Load` hands `GetCVar` to `Slider:SetValue`
     // (`UIOptionsFrame.lua:271-275`), which raises on nil (`0x790980`) and stops the stock
     // window's load. A check button's `GetCVar(x) == "1"` is nil-safe.
@@ -4379,7 +4487,48 @@ fn show_target_damage_greys_its_own_pair_and_the_floating_text_master_leaves_it_
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// The reference's rules: Player Guild Names is dead while player names are off
+/// The titles box is the guild row's twin: checked and live at the registered defaults (`"1"`),
+/// and a click survives closing and reopening the panel because the CVar is its store.
+#[test]
+fn the_titles_box_sticks_across_a_panel_reopen() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = harness_on(audio_harness());
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowNameplates:Click()")
+        .unwrap();
+    let checked = |s: &mut UiScript| -> bool {
+        s.eval::<bool>(
+            "return BenillaOptionsFrameContainerBodyNameplatesRowPlayerTitlesCheck:GetChecked()",
+        )
+        .unwrap()
+    };
+    let cvar = |s: &mut UiScript| -> Option<String> {
+        s.eval::<Option<String>>(r#"return GetCVar("UnitNamePlayerPVPTitle")"#)
+            .unwrap()
+    };
+    assert!(checked(&mut s), "the registered default is \"1\"");
+    assert_eq!(cvar(&mut s).as_deref(), Some("1"));
+
+    // A click writes the CVar; the box and the mirror agree.
+    s.run("BenillaOptionsFrameContainerBodyNameplatesRowPlayerTitlesCheck:Click()")
+        .unwrap();
+    assert!(!checked(&mut s));
+    assert_eq!(cvar(&mut s).as_deref(), Some("0"));
+
+    // Closed and reopened, the row re-reads the CVar instead of a staged value.
+    s.run("HideUIPanel(BenillaOptionsFrame) ShowUIPanel(BenillaOptionsFrame)")
+        .unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowNameplates:Click()")
+        .unwrap();
+    assert!(!checked(&mut s), "the click stuck");
+    s.run("BenillaOptionsFrameContainerBodyNameplatesRowPlayerTitlesCheck:Click()")
+        .unwrap();
+    assert!(checked(&mut s));
+    assert_eq!(cvar(&mut s).as_deref(), Some("1"));
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
+/// The reference's rules: Player Guild Names and Player Titles are dead while player names are off
 /// (`UIOptionsFrame.lua:703-709`), Auto-Follow Speed while the style is Never (`:717-721`).
 #[test]
 fn the_guild_line_greys_with_player_names_and_the_follow_speed_with_the_style() {
@@ -4387,22 +4536,28 @@ fn the_guild_line_greys_with_player_names_and_the_follow_speed_with_the_style() 
     let mut s = harness_on(audio_harness());
     s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
 
-    // Nameplates: `UnitNamePlayer` ships "1", so the child arrives live.
+    // Nameplates: `UnitNamePlayer` ships "1", so both children arrive live.
     s.run("BenillaOptionsFrameCategoryListRowNameplates:Click()")
         .unwrap();
-    let guild_on = |s: &mut UiScript| -> bool {
-        s.eval::<bool>(
-            "return BenillaOptionsFrameContainerBodyNameplatesRowGuildNamesCheck:IsEnabled() ~= 0",
-        )
+    let child_on = |s: &mut UiScript, row: &str| -> bool {
+        s.eval::<bool>(&format!(
+            "return BenillaOptionsFrameContainerBodyNameplates{row}Check:IsEnabled() ~= 0"
+        ))
         .unwrap()
     };
-    assert!(guild_on(&mut s));
+    for row in ["RowGuildNames", "RowPlayerTitles"] {
+        assert!(child_on(&mut s, row), "{row} arrives live");
+    }
     s.run("BenillaOptionsFrameContainerBodyNameplatesRowPlayerNamesCheck:Click()")
         .unwrap();
-    assert!(!guild_on(&mut s), "no names, no guild line to gate");
+    for row in ["RowGuildNames", "RowPlayerTitles"] {
+        assert!(!child_on(&mut s, row), "no names, no {row} to gate");
+    }
     s.run("BenillaOptionsFrameContainerBodyNameplatesRowPlayerNamesCheck:Click()")
         .unwrap();
-    assert!(guild_on(&mut s));
+    for row in ["RowGuildNames", "RowPlayerTitles"] {
+        assert!(child_on(&mut s, row));
+    }
 
     // Controls: the style ships "1" (Smart), so the slider arrives live; "0" is Never.
     s.run("BenillaOptionsFrameCategoryListRowControls:Click()")

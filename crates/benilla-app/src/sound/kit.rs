@@ -10,9 +10,7 @@
 
 use std::collections::HashMap;
 
-#[cfg(not(target_arch = "wasm32"))]
-use anyhow::Context;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use bevy::prelude::*;
 use kira::sound::PlaybackState;
 
@@ -24,11 +22,6 @@ use benilla_world::dev_state::DebugState;
 use super::math;
 use super::mixer::{self, StaticSoundData};
 use super::{AudioListener, SoundConfig, SoundOutput};
-
-/// wasm32: the decode cache's misses go to the browser instead of blocking the frame (`sfx`'s
-/// wasm arm), and the plays that asked replay when the file lands. Our carry; see its header.
-#[cfg(target_arch = "wasm32")]
-mod deferred;
 
 /// The volume slider that scales a channel (master is global). Set by the caller, as the
 /// reference's play drivers set channel flag 0x2 for music, 0x8 for ambience and SFX otherwise
@@ -66,14 +59,7 @@ impl Rng {
 pub(crate) struct SoundKits {
     catalog: SoundKitCatalog,
     /// Decoded SFX by lowercased path, cloned per play with shared frames (SoundFileDataCache).
-    #[cfg(not(target_arch = "wasm32"))]
     cache: HashMap<String, StaticSoundData>,
-    #[cfg(target_arch = "wasm32")]
-    cache: deferred::SfxCache,
-    /// wasm32: the files the browser is fetching and decoding for this cache, by the same key,
-    /// with the plays waiting on each (`deferred`). Native fills the cache inline and has none.
-    #[cfg(target_arch = "wasm32")]
-    pending: HashMap<String, deferred::PendingSfx>,
     pick: HashMap<u32, PickState>,
     rng: Rng,
 }
@@ -94,6 +80,8 @@ impl SoundKits {
 /// One playing channel the pump owns, the client's channel struct.
 pub(crate) struct ActiveChannel {
     pub(crate) kit: u32,
+    /// The file it opened, whose `SStrHash` the sound keeps at `+0x80` for the duplicate walk.
+    file: String,
     /// The entity this channel belongs to; [`Latch`] says whether it also holds a latch, which
     /// the pump's reap releases when the sound stops.
     source: Option<Entity>,
@@ -238,6 +226,10 @@ impl Bus {
     /// `CustomAttack[n]` column that replaces it (`0x6248ea`) and the parry or block clang
     /// (`0x623640` → `0x457dc0`). The deflect clang is a fixed kit on bus 0.
     pub(super) const MELEE_IMPACT: Bus = Bus(10);
+
+    /// Bus 3, cap 2: Lua's `PlaySoundFile` (`mov ecx,3` at `0x4587bc`), so a third file while two
+    /// still play is refused.
+    pub(super) const PLAY_SOUND_FILE: Bus = Bus(3);
 }
 
 /// The reference's cap table, `.data` `0x87ce60`: 13 dwords with no writer, read only at
@@ -245,14 +237,33 @@ impl Bus {
 const BUS_CAP: [u32; 13] = [0x7fff_ffff, 1, 2, 2, 1, 1, 2, 2, 1, 6, 4, 1, 2];
 
 /// How many copies of one kit may sound at once, for kits without the `NO_DUPLICATES` flag.
-/// Deviation: the reference leaves those kits uncapped; sample-aligned copies of one file sum
-/// coherently (five are one sound +14 dB), so a mass buff distorts.
+/// Deviation: the reference leaves those kits uncapped; here they are capped because sample-aligned
+/// copies of one file sum coherently (five are one sound +14 dB), so a mass buff distorts.
 const SAME_KIT_MAX: usize = 2;
 
-/// The reference's per-kit suppressor: kit flag 0x20 and a same-kit channel still live
-/// (`0x458f40` lifts it into the flags word the pre-play gate `0x7a66a0` reads).
-fn no_duplicates_blocks(dedupe_exempt: bool, flags: u32, live_same_kit: usize) -> bool {
-    !dedupe_exempt && flags & sound_kit_flags::NO_DUPLICATES != 0 && live_same_kit > 0
+/// The reference's duplicate suppressor: kit flag 0x20 and a channel of the same file still live
+/// ([`live_duplicates`]; `0x458f40` lifts the flag into the flags word the pre-play gate `0x7a66a0`
+/// reads).
+fn no_duplicates_blocks(dedupe_exempt: bool, flags: u32, live_same_file: usize) -> bool {
+    !dedupe_exempt && flags & sound_kit_flags::NO_DUPLICATES != 0 && live_same_file > 0
+}
+
+/// How many live channels the duplicate walk (`0x7a66e7`-`0x7a670b`) matches for a play of `file`,
+/// each live channel given as the file it opened: whatever kit opened it.
+fn live_duplicates<'a>(live: impl Iterator<Item = &'a str>, file: &str) -> usize {
+    live.filter(|f| same_file(f, file)).count()
+}
+
+/// Two names `SStrHash` (`0x64af90`, flags 0) hashes alike: ASCII case and `/` against `\` folded.
+fn same_file(a: &str, b: &str) -> bool {
+    let fold = |c: u8| {
+        if c == b'/' {
+            b'\\'
+        } else {
+            c.to_ascii_uppercase()
+        }
+    };
+    a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| fold(x) == fold(y))
 }
 
 /// The [`SAME_KIT_MAX`] cap, part of the one-shot lane ([`PlayExtras::dedupe_exempt`]).
@@ -380,7 +391,8 @@ impl Default for Volume {
     }
 }
 
-/// A kit to play, by id or by `PlaySoundByName` name.
+/// A kit to play, by id or by `PlaySoundByName` name: an interface sound, a type-2 row
+/// (`0x458030`, the table `0x45c2c0` builds).
 pub(crate) enum KitRef<'a> {
     Id(u32),
     Name(&'a str),
@@ -441,7 +453,7 @@ pub(super) fn play_kit_ext(
     }
     let kit = match kit_ref {
         KitRef::Id(id) => kits.catalog.get(id),
-        KitRef::Name(name) => kits.catalog.by_name(name),
+        KitRef::Name(name) => kits.catalog.interface_sound(name),
     }
     .ok_or_else(|| anyhow!("unknown sound kit"))?;
 
@@ -466,27 +478,9 @@ pub(super) fn play_kit_ext(
         return Ok(false); // a kit with no files is playable-as-nothing, not an error
     }
 
-    // The per-bus cap, the pre-play gate `0x7a66a0`'s always-on arm, before the duplicate walk
-    // (`0x7a66b5` precedes `0x7a66c4`). It counts allocated channels (`[0xcf553c + 4*bus]`), and a
-    // distance cull releases one, as the pump's reap does here.
-    if bus_at_cap(out.channels.iter().map(|c| c.bus), bus) {
-        return Ok(false);
-    }
-
-    // Duplicate suppression, the gate's other arm: kit flag 0x20 and a same-kit channel still
-    // live drop the play (`0x458f40` lifts `SoundEntries +0x7c` bit 0x20 into the flags word).
-    let live_same_kit = out.channels.iter().filter(|c| c.kit == id).count();
-    if no_duplicates_blocks(dedupe_exempt, flags, live_same_kit) {
-        return Ok(false);
-    }
-
-    // The same-kit cap ([`SAME_KIT_MAX`]) for kits the flag leaves ungated.
-    if same_kit_cap_blocks(dedupe_exempt, live_same_kit) {
-        out.copies_dropped += 1;
-        return Ok(false);
-    }
-
-    // An explicit index when the caller drives the cycle, else the depleting weighted pick.
+    // The file is picked ahead of the open's gate (`0x45cf52`, `0x45ce8c` → `0x7a66a0`), which
+    // tests it: an explicit index when the caller drives the cycle, else the depleting weighted
+    // pick.
     let pick = match variant {
         Some(i) if i < weights.len() => i,
         Some(_) => return Ok(false), // out-of-range explicit variant: playable-as-nothing
@@ -496,23 +490,29 @@ pub(super) fn play_kit_ext(
         .0
         .clone();
 
-    // Decode (cached).
-    let Some(data) = kits.sfx(assets, &path)? else {
-        // wasm32 only: the file is on its way from the browser (`deferred`). The shot — with
-        // the variation already drawn — replays when it lands, if it lands soon enough.
-        #[cfg(target_arch = "wasm32")]
-        kits.defer(
-            &path.to_ascii_lowercase(),
-            deferred::Deferred::Kit {
-                kit: id,
-                variant: pick,
-                pos,
-                category,
-                extras,
-            },
-        );
+    // The per-bus cap, the pre-play gate `0x7a66a0`'s always-on arm, before the duplicate walk
+    // (`0x7a66b5` precedes `0x7a66c4`). It counts allocated channels (`[0xcf553c + 4*bus]`), and a
+    // distance cull releases one, as the pump's reap does here.
+    if bus_at_cap(out.channels.iter().map(|c| c.bus), bus) {
         return Ok(false);
-    };
+    }
+
+    // Duplicate suppression, the gate's other arm: kit flag 0x20 and a live channel of the same
+    // file drop the play (`0x458f40` lifts `SoundEntries +0x7c` bit 0x20 into the flags word).
+    let live_same_file = live_duplicates(out.channels.iter().map(|c| c.file.as_str()), &path);
+    if no_duplicates_blocks(dedupe_exempt, flags, live_same_file) {
+        return Ok(false);
+    }
+    let live_same_kit = out.channels.iter().filter(|c| c.kit == id).count();
+
+    // The same-kit cap ([`SAME_KIT_MAX`]) for kits the flag leaves ungated.
+    if same_kit_cap_blocks(dedupe_exempt, live_same_kit) {
+        out.copies_dropped += 1;
+        return Ok(false);
+    }
+
+    // Decode (cached).
+    let data = kits.sfx(assets, &path)?;
 
     // Per-shot variation: 0x800 volume (`0x458c60`), 0x400 pitch (`0x458da0`). No 1.12 kit sets
     // 0x800.
@@ -577,6 +577,7 @@ pub(super) fn play_kit_ext(
     }
     out.channels.push(ActiveChannel {
         kit: id,
+        file: path,
         source,
         tracked: looping && source.is_some(),
         handle,
@@ -697,12 +698,23 @@ pub(super) fn set_source_kit_gain(out: &mut SoundOutput, source: Entity, kit_id:
     }
 }
 
-/// Force-stop `source`'s channels on kit `kit_id`: a looping spell kit rides the tracked play
-/// `0x61fec0` and dies with its effect (`0x614150`). Kit-scoped so the caster's greeting survives.
+/// Force-stop `source`'s channels on kit `kit_id` with the de-click, kit-scoped so the source's
+/// other sounds survive.
 pub(super) fn stop_source_kit(out: &mut SoundOutput, source: Entity, kit_id: u32) {
+    stop_source_kit_with(out, source, kit_id, mixer::declick());
+}
+
+/// [`stop_source_kit`] over `fade`: a spell kit's sound rides the tracked play `0x61fec0` and
+/// fades with its effect (`0x6203e0`).
+pub(super) fn stop_source_kit_with(
+    out: &mut SoundOutput,
+    source: Entity,
+    kit_id: u32,
+    fade: kira::Tween,
+) {
     out.channels.retain_mut(|c| {
         if c.source == Some(source) && c.kit == kit_id {
-            c.handle.stop(mixer::declick());
+            c.handle.stop(fade);
             false
         } else {
             true
@@ -726,8 +738,17 @@ pub(super) fn stop_source(out: &mut SoundOutput, source: Entity) -> usize {
     before - out.channels.len()
 }
 
-/// The `PlaySoundFile` path: a raw file with no gates and no variation, volume 1.0, 2D on the
-/// caller's category, through the kit decode cache. Kit id 0 keeps it out of kit dedupe.
+/// The bus a `PlaySoundFile` opens on, or `None` when `0x7a5450`'s gate `0x7a66a0` refuses it:
+/// bus 3 already holds its cap of live channels (`0x7a66b5`). No duplicate test: the call passes
+/// flags 0 (`0x4587b6`).
+fn sound_file_bus(live: impl Iterator<Item = Bus>) -> Option<Bus> {
+    let bus = Bus::PLAY_SOUND_FILE;
+    (!bus_at_cap(live, bus)).then_some(bus)
+}
+
+/// The `PlaySoundFile` path: a raw file with no kit and no variation, volume 1.0, 2D on the
+/// caller's category, through the kit decode cache, on its own bus ([`sound_file_bus`]). Kit id
+/// 0 keeps it out of kit dedupe.
 pub(crate) fn play_file(
     kits: &mut SoundKits,
     assets: &WorldAssets,
@@ -740,18 +761,10 @@ pub(crate) fn play_file(
     if config.world_hold {
         return Ok(());
     }
-    let Some(data) = kits.sfx(assets, path)? else {
-        // wasm32 only: in flight — replayed when it lands (`deferred`).
-        #[cfg(target_arch = "wasm32")]
-        kits.defer(
-            &path.to_ascii_lowercase(),
-            deferred::Deferred::File {
-                path: path.to_string(),
-                category,
-            },
-        );
+    let Some(bus) = sound_file_bus(out.channels.iter().map(|c| c.bus)) else {
         return Ok(());
     };
+    let data = kits.sfx(assets, path)?;
     let amp = config.category_amp(category);
     let data = data.volume(mixer::amp_to_db(amp));
     if !claim_voice(out, amp) {
@@ -767,6 +780,7 @@ pub(crate) fn play_file(
     }
     out.channels.push(ActiveChannel {
         kit: 0,
+        file: path.to_string(),
         source: None,
         tracked: false,
         handle,
@@ -779,7 +793,7 @@ pub(crate) fn play_file(
         category,
         looping: false,
         amp,
-        bus: Bus::DEFAULT,
+        bus,
         latch: Latch::None,
     });
     Ok(())
@@ -808,12 +822,7 @@ impl SoundKits {
     pub(crate) fn new(catalog: SoundKitCatalog) -> Self {
         Self {
             catalog,
-            #[cfg(not(target_arch = "wasm32"))]
             cache: HashMap::new(),
-            #[cfg(target_arch = "wasm32")]
-            cache: deferred::SfxCache::default(),
-            #[cfg(target_arch = "wasm32")]
-            pending: HashMap::new(),
             pick: HashMap::new(),
             rng: Rng(0x9e37_79b9),
         }
@@ -868,32 +877,21 @@ impl SoundKits {
         st.remaining.len() - 1
     }
 
-    /// A decoded kit file, read and decoded whole on a cache miss. `None` is wasm32 only: the
-    /// miss has started a browser-side load and the sound is not here yet (`deferred`).
-    fn sfx(&mut self, assets: &WorldAssets, path: &str) -> Result<Option<StaticSoundData>> {
+    /// A decoded kit file, read and decoded whole on a cache miss.
+    fn sfx(&mut self, assets: &WorldAssets, path: &str) -> Result<StaticSoundData> {
         let key = path.to_ascii_lowercase();
         if let Some(d) = self.cache.get(&key) {
-            return Ok(Some(d.clone()));
+            return Ok(d.clone());
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.sfx_or_begin(assets, &key, path)
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            // **Two stores, one rule** — the chain, then an addon's own loose file
-            // ([`benilla_assets::read_chain_or_loose`], decision 1322's resolver): `PlaySoundFile`
-            // is a by-path verb, and the audio an addon ships lives on disk, never in an MPQ.
-            let bytes = assets
-                .read_file_or_loose(path)
-                .with_context(|| format!("reading {path}"))?;
-            let data = mixer::sfx_from_bytes(bytes)?;
-            self.cache.insert(key, data.clone());
-            // Counted on this arm only: `DECODES` is about a decode that costs *this* frame, and
-            // the wasm32 arm's whole point is that its decode does not happen on one.
-            DECODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(Some(data))
-        }
+        // An addon's loose file, then the chain ([`benilla_assets::read_loose_or_chain`]):
+        // `PlaySoundFile` is by path, and addon audio lives on disk, never in an MPQ.
+        let bytes = assets
+            .read_file_or_loose(path)
+            .with_context(|| format!("reading {path}"))?;
+        let data = mixer::sfx_from_bytes(bytes)?;
+        self.cache.insert(key, data.clone());
+        DECODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(data)
     }
 }
 
@@ -1072,9 +1070,6 @@ fn evict_kit_cache(
     changes.clear();
     if let Some(mut k) = kits {
         k.cache.clear();
-        // The loads in flight and the plays waiting on them belong to the old map too.
-        #[cfg(target_arch = "wasm32")]
-        k.pending.clear();
     }
 }
 
@@ -1085,24 +1080,15 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             (
                 pump_channels.in_set(benilla_world::schedule::WorldStage::Present),
-                apply_kit_debug,
+                // After the calls, whose callbacks write the volumes it reads.
+                apply_kit_debug.after(crate::vm_pass::VmPass::End),
                 evict_kit_cache,
             ),
         )
         .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(crate::client_state::ClientState::InWorld),
             stop_all_channels,
         );
-    // wasm32: land the browser's finished loads ahead of the pump, and start a creature's vocal
-    // loads when it appears (`deferred`).
-    #[cfg(target_arch = "wasm32")]
-    app.add_systems(
-        Update,
-        (
-            deferred::land_sfx_loads.before(pump_channels),
-            deferred::prewarm_creature_voices,
-        ),
-    );
 }
 
 #[cfg(test)]
@@ -1140,6 +1126,21 @@ mod tests {
 
         // Buses are independent domains: a saturated bus 5 does not gate bus 7.
         assert!(!bus_at_cap(live(5, 9), Bus(7)));
+    }
+
+    /// `PlaySoundFile` opens on bus 3 (`0x4587bc`), whose cap is 2 (`0x87ce60`): a third file
+    /// while two play is refused, and the plays of other buses do not count against it.
+    #[test]
+    fn play_sound_file_opens_on_bus_3_and_refuses_a_third() {
+        let live = |bus: u8, n: usize| std::iter::repeat_n(Bus(bus), n);
+        assert_eq!(sound_file_bus(std::iter::empty()), Some(Bus(3)));
+        assert_eq!(sound_file_bus(live(3, 1)), Some(Bus(3)));
+        assert_eq!(sound_file_bus(live(3, 2)), None, "the third is refused");
+        assert_eq!(
+            sound_file_bus(live(0, 50)),
+            Some(Bus(3)),
+            "bus 0 is another domain"
+        );
     }
 
     /// With all-1 weights every variation plays once per cycle (`0x45bb70`/`0x45bd40`).
@@ -1384,6 +1385,28 @@ mod tests {
             same_kit_cap_blocks(false, SAME_KIT_MAX),
             "the exemption is scoped to the caller that asks for it, not global"
         );
+    }
+
+    /// The duplicate walk compares the open file's `SStrHash` (`0x7a66cf`, which folds ASCII case
+    /// and `/` to `\`) with each live sound's `+0x80` (`0x7a66f0`): another file of the same
+    /// kit is no duplicate, and the same file is one whatever kit or `PlaySoundFile` opened it.
+    #[test]
+    fn the_duplicate_walk_matches_the_file_not_the_kit() {
+        // Kit 7 sounds A and B; `PlaySoundFile` sounds C.
+        let live = [
+            "Sound\\Spells\\A.wav",
+            "Sound\\Spells\\B.wav",
+            "Sound\\Spells\\C.wav",
+        ];
+        let dupes = |file| live_duplicates(live.into_iter(), file);
+        assert_eq!(dupes("Sound\\Spells\\D.wav"), 0, "kit 7's other file");
+        assert_eq!(dupes("sound/spells/a.WAV"), 1, "the same file, folded");
+        assert_eq!(
+            dupes("Sound\\Spells\\C.wav"),
+            1,
+            "a file another open holds"
+        );
+        assert_eq!(dupes("Sound\\Spells\\A.wa"), 0, "a prefix is another name");
     }
 
     /// A kit with flag 0x20 is still capped at one; the looser cap does not loosen it.

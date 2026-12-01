@@ -18,7 +18,7 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use super::hero::Hero;
 use super::hud::{HudFont, MenuRoot};
 use super::{data, Phase, Selection};
-use crate::glue::art::GOLD;
+use crate::survivors::glue::art::GOLD;
 
 /// Seconds a zone stands settled behind the pick screen before its postcard is taken.
 const SETTLE: f32 = 4.0;

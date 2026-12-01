@@ -7,13 +7,24 @@
 
 use bevy::platform::time::Instant;
 
-use benilla_ui::script::UiScript;
+use benilla_ui::script::{MeasureRequest, TextMeasure, UiScript};
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
 /// A deterministic font engine: 6 units a character, so only a real text change moves the layout.
+/// The laid-out width and height of `r`.
+fn six_wide(r: &MeasureRequest) -> (f32, f32) {
+    #[allow(clippy::cast_precision_loss)]
+    let w = r.text.chars().count() as f32 * 6.0;
+    match r.wrap_width {
+        Some(ww) if w > ww => (ww, 12.0 * (w / ww).ceil()),
+        _ => (w, 12.0),
+    }
+}
+
+/// [`six_wide`] answering the host's measure round trip.
 fn answer_measures(s: &mut UiScript) -> usize {
     let reqs = s.fontstrings_needing_measure();
     let n = reqs.len();
@@ -21,12 +32,8 @@ fn answer_measures(s: &mut UiScript) -> usize {
         let answers: Vec<(u32, f32, f32, u64)> = reqs
             .iter()
             .map(|r| {
-                #[allow(clippy::cast_precision_loss)]
-                let w = r.text.chars().count() as f32 * 6.0;
-                match r.wrap_width {
-                    Some(ww) if w > ww => (r.id, ww, 12.0 * (w / ww).ceil(), r.key),
-                    _ => (r.id, w, 12.0, r.key),
-                }
+                let (w, h) = six_wide(r);
+                (r.id, w, h, r.key)
             })
             .collect();
         s.set_measured_text_unwrapped(&answers);
@@ -34,9 +41,35 @@ fn answer_measures(s: &mut UiScript) -> usize {
     n
 }
 
+/// [`six_wide`] installed in the VM, as the app installs its font engine
+/// (`extract::seat_text_measurer`), so a tooltip is sized in the call that shows it (`0x530640`)
+/// rather than over the round trip's frames.
+struct SixWide;
+
+impl TextMeasure for SixWide {
+    fn measure(&mut self, r: &MeasureRequest) -> (f32, f32, f32) {
+        let (w, h) = six_wide(r);
+        #[allow(clippy::cast_precision_loss)]
+        let natural = r.text.chars().count() as f32 * 6.0;
+        (w, h, natural)
+    }
+}
+
 /// The full shipped UI, loaded and settled.
 fn settled_default_ui() -> UiScript {
+    settled_ui(false)
+}
+
+/// [`settled_default_ui`] with [`SixWide`] installed.
+fn settled_default_ui_measured() -> UiScript {
+    settled_ui(true)
+}
+
+fn settled_ui(measurer: bool) -> UiScript {
     let mut s = UiScript::new().unwrap();
+    if measurer {
+        s.set_text_measurer(Box::new(SixWide));
+    }
     s.set_screen_size(1600.0, 900.0);
     // The UI loads on world entry, so a player always exists by then.
     s.set_unit(
@@ -71,6 +104,19 @@ fn app_frame_ticked(s: &mut UiScript, dt: f32) {
     s.tick(dt);
     answer_measures(s);
     s.resolve();
+}
+
+/// A forced rebuild counts a derivation: the positive control behind every zero asserted on
+/// `layout_derivations`, now that births derive nothing.
+fn derivations_move(s: &mut UiScript) {
+    let before = s.layout_derivations();
+    s.force_full_layout_resolve();
+    s.resolve();
+    assert!(
+        s.layout_derivations() > before,
+        "a forced rebuild must count a derivation — reading zero means `layout_derivations` never \
+         moves and every zero asserted on it is vacuous"
+    );
 }
 
 /// A tooltip whose lines change width every call, as in a hover sweep across a bag grid.
@@ -127,12 +173,109 @@ fn tooltip_change_costs_a_whole_ui_solve() {
     );
 }
 
-/// Measuring before resolving makes a tooltip content change cost one layout solve; measured
-/// after, the answers would force a second whole-UI solve.
+/// What hidden frames cost on the shipped UI, which keeps most of its frames hidden: the load and
+/// settle, a stock panel's first and later shows, and layout writes to hidden frames every frame.
+#[test]
+#[ignore = "bench, run explicitly"]
+fn hidden_frames_cost() {
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1600.0, 900.0);
+    s.set_unit(
+        "player",
+        Some(benilla_ui::script::UnitState {
+            exists: true,
+            name: Some("Probefour".into()),
+            level: 60,
+            ..Default::default()
+        }),
+    );
+    let t = Instant::now();
+    super::load_default_ui(&s);
+    let load = ms(t);
+    let t = Instant::now();
+    for _ in 0..12 {
+        s.resolve();
+        if answer_measures(&mut s) == 0 {
+            break;
+        }
+    }
+    println!(
+        "BOOT       load {load:.1} ms  settle {:.2} ms  solves={} rounds={}",
+        ms(t),
+        s.layout_solves(),
+        s.layout_rounds()
+    );
+
+    let quiet = |s: &mut UiScript| {
+        for _ in 0..4 {
+            app_frame(s);
+        }
+    };
+    quiet(&mut s);
+    for panel in [
+        "CharacterFrame",
+        "SpellBookFrame",
+        "QuestLogFrame",
+        "FriendsFrame",
+        "GameMenuFrame",
+        "OptionsFrame",
+    ] {
+        let t = Instant::now();
+        s.run(&format!("{panel}:Show()")).unwrap();
+        app_frame(&mut s);
+        let first = ms(t);
+        s.run(&format!("{panel}:Hide()")).unwrap();
+        app_frame(&mut s);
+        quiet(&mut s);
+        let n = 20u32;
+        let t = Instant::now();
+        for _ in 0..n {
+            s.run(&format!("{panel}:Show()")).unwrap();
+            app_frame(&mut s);
+            s.run(&format!("{panel}:Hide()")).unwrap();
+            app_frame(&mut s);
+        }
+        println!(
+            "SHOW       {panel:<15} first {first:.3} ms  later {:.3} ms/show+hide",
+            ms(t) / f64::from(n)
+        );
+    }
+
+    // A layout write to each of the spell book's hidden buttons, every frame.
+    s.run(
+        r#"
+        bench_hidden_n = 0
+        function bench_hidden_frame()
+            bench_hidden_n = bench_hidden_n + 1
+            for i = 1, 12 do
+                getglobal("SpellButton" .. i):SetWidth(30 + math.mod(bench_hidden_n, 2))
+            end
+        end
+        "#,
+    )
+    .unwrap();
+    quiet(&mut s);
+    let (s0, r0) = (s.layout_solves(), s.layout_rounds());
+    let n = 100u32;
+    let t = Instant::now();
+    for _ in 0..n {
+        s.run("bench_hidden_frame()").unwrap();
+        app_frame(&mut s);
+    }
+    println!(
+        "HIDDEN     {:.3} ms/frame  solves/frame={:.2} rounds/frame={:.2}",
+        ms(t) / f64::from(n),
+        (s.layout_solves() - s0) as f64 / f64::from(n),
+        (s.layout_rounds() - r0) as f64 / f64::from(n),
+    );
+}
+
+/// A tooltip content change costs one layout solve: the sizer measures in the show through the
+/// engine the VM holds, as the app's does, so no answer lands after the resolve to force a second.
 #[test]
 fn a_tooltip_content_change_costs_exactly_one_layout_solve() {
     benilla_formats::wow_data_or_skip!();
-    let mut s = settled_default_ui();
+    let mut s = settled_default_ui_measured();
     install_changing_tooltip(&s, "GateOwner", "gate_change");
 
     for _ in 0..4 {
@@ -148,8 +291,8 @@ fn a_tooltip_content_change_costs_exactly_one_layout_solve() {
     let solves = s.layout_solves() - before;
     assert_eq!(
         solves, 10,
-        "10 content changes must cost 10 solves — one each. Two per change means the measure \
-         round-trip is running AFTER the resolve again (extract::tick_script's order)."
+        "10 content changes must cost 10 solves — one each. Two per change means a measure \
+         landed after the resolve (extract::tick_script's order)."
     );
     // Nor may they derive the graph: a content change writes measure answers and re-anchors
     // pooled line regions, nothing structural.
@@ -267,8 +410,7 @@ fn a_region_moving_every_frame_costs_one_gate_walk_on_the_shipped_ui() {
 
 /// Those walks cost zero derivations of the layout graph: a moving region names its node, so the
 /// resolve re-hashes one node, not the roster; a derivation per frame means a write site fell back
-/// to the conservative `touch_layout`. The VM ticks, so the shipped handlers are held to it too,
-/// and a birth must derive, which proves the counter moves.
+/// to the conservative `touch_layout`. The VM ticks, so the shipped handlers are held to it too.
 #[test]
 fn a_region_moving_every_frame_costs_no_graph_derivation_on_the_shipped_ui() {
     benilla_formats::wow_data_or_skip!();
@@ -290,18 +432,18 @@ fn a_region_moving_every_frame_costs_no_graph_derivation_on_the_shipped_ui() {
     )
     .unwrap();
 
-    // Positive control: a birth moves the roster, so it must derive.
+    // Births join the cached graph without a derivation.
     let born_at = s.layout_derivations();
     for _ in 0..6 {
         s.run("bench_spark2_frame()").unwrap();
         app_frame_ticked(&mut s, 1.0 / 144.0);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating a frame and a texture must derive the graph — a birth moves the roster, which \
-         is the one thing the per-node ledger cannot describe. Reading zero here means \
-         `layout_derivations` never moves and the assertion below is vacuous."
+    assert_eq!(
+        s.layout_derivations() - born_at,
+        0,
+        "creating a frame and a texture derived the layout graph: a birth names its nodes, which join the cached graph"
     );
+    derivations_move(&mut s);
 
     let derives_before = s.layout_derivations();
     let walks_before = s.layout_gate_walks();
@@ -359,7 +501,7 @@ fn a_tooltip_content_change_solves_a_tooltip_sized_scope() {
 #[test]
 fn a_scoped_resolve_reproduces_the_whole_graph_solve() {
     benilla_formats::wow_data_or_skip!();
-    let mut s = settled_default_ui();
+    let mut s = settled_default_ui_measured();
     install_changing_tooltip(&s, "ScopeOwner", "scope_change");
 
     for step in 0..12 {
@@ -435,17 +577,18 @@ fn a_tooltip_line_flipping_wrapped_to_plain_costs_no_graph_derivation() {
     )
     .unwrap();
 
-    // Positive control: the owner's birth and the line pool's growth move the roster and derive.
+    // Births join the cached graph without a derivation.
     let born_at = s.layout_derivations();
     for _ in 0..8 {
         s.run("flip_change()").unwrap();
         app_frame(&mut s);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating the owner and growing the tooltip's line pool must derive the graph — reading \
-         zero here means `layout_derivations` never moves and the assertion below is vacuous."
+    assert_eq!(
+        s.layout_derivations() - born_at,
+        0,
+        "creating the owner and growing the line pool derived the layout graph: a birth names its nodes, which join the cached graph"
     );
+    derivations_move(&mut s);
 
     let derives_before = s.layout_derivations();
     for _ in 0..10 {
@@ -493,17 +636,18 @@ fn a_hover_sweep_across_owners_costs_no_graph_derivation() {
     )
     .unwrap();
 
-    // Positive control: twelve births and the line pool's growth move the roster and derive.
+    // Births join the cached graph without a derivation.
     let born_at = s.layout_derivations();
     for _ in 0..40 {
         s.run("sweep_change()").unwrap();
         app_frame(&mut s);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating twelve owners and growing the line pool must derive the graph — reading zero \
-         here means `layout_derivations` never moves and the assertion below proves nothing."
+    assert_eq!(
+        s.layout_derivations() - born_at,
+        0,
+        "creating twelve owners and growing the line pool derived the layout graph: a birth names its nodes, which join the cached graph"
     );
+    derivations_move(&mut s);
 
     // Two laps of the twelve owners: every step re-hovers a button the graph already knows.
     let derives_before = s.layout_derivations();
@@ -515,9 +659,9 @@ fn a_hover_sweep_across_owners_costs_no_graph_derivation() {
     assert_eq!(
         derives, 0,
         "24 hovers across 12 owners derived the layout graph {derives} times — one per slot \
-         crossed. `SetOwner` re-points ONE node's anchor and must patch that node's edges \
-         (`Model::touch_layout_retarget_frame`); the conservative touch re-derives the whole \
-         roster on every slot the cursor passes over."
+         crossed. `SetOwner` re-points ONE node's anchor and must name that node \
+         (`Model::touch_layout_frame`), whose edges re-derive in the cached graph; the \
+         conservative touch re-derives the whole roster on every slot the cursor passes over."
     );
 }
 
@@ -556,16 +700,18 @@ fn an_action_bar_hover_sweep_costs_no_graph_derivation() {
     )
     .unwrap();
 
-    // Positive control: the births and the line pool's growth are structural.
+    // Births join the cached graph without a derivation.
     let born_at = s.layout_derivations();
     for _ in 0..40 {
         s.run("bar_hover()").unwrap();
         app_frame(&mut s);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating twelve buttons must derive the graph — zero here makes the assertion vacuous."
+    assert_eq!(
+        s.layout_derivations() - born_at,
+        0,
+        "creating twelve buttons derived the layout graph: a birth names its nodes, which join the cached graph"
     );
+    derivations_move(&mut s);
 
     let derives_before = s.layout_derivations();
     for _ in 0..24 {
@@ -623,16 +769,18 @@ fn a_bag_addon_hover_sweep_costs_no_graph_derivation() {
     )
     .unwrap();
 
-    // Positive control: the births and the line pool's growth are structural.
+    // Births join the cached graph without a derivation.
     let born_at = s.layout_derivations();
     for _ in 0..40 {
         s.run("bag_hover()").unwrap();
         app_frame(&mut s);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating twelve slots must derive the graph — zero here makes the assertion vacuous."
+    assert_eq!(
+        s.layout_derivations() - born_at,
+        0,
+        "creating twelve slots derived the layout graph: a birth names its nodes, which join the cached graph"
     );
+    derivations_move(&mut s);
 
     let derives_before = s.layout_derivations();
     for _ in 0..24 {
@@ -646,4 +794,147 @@ fn a_bag_addon_hover_sweep_costs_no_graph_derivation() {
          `ClearAllPoints` drops a node's whole anchor-target set, which is a retarget onto the \
          EMPTY set and names its node like any other."
     );
+}
+
+/// What one structural change costs on the full shipped UI, per run, resolve and extract: a no-op,
+/// a `SetWidth`, a `CreateTexture`, a `CreateFrame` and a backdrop rebuild, each as the mean of
+/// 200, with the graph derivations it paid beside it.
+#[test]
+#[ignore = "bench, run explicitly"]
+fn structural_change_costs() {
+    let mut s = settled_default_ui();
+    s.run(
+        r#"
+        BenchHost = CreateFrame("Frame", "BenchHost", UIParent)
+        BenchHost:SetPoint("CENTER", 0, 0); BenchHost:SetWidth(200); BenchHost:SetHeight(100)
+        BenchText = BenchHost:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        BenchText:SetPoint("TOPLEFT", BenchHost, "TOPLEFT", 4, -4); BenchText:SetText("bench")
+        BenchArt = BenchHost:CreateTexture(nil, "ARTWORK")
+        BenchArt:SetPoint("BOTTOMLEFT", BenchHost, "BOTTOMLEFT", 4, 4)
+        BenchArt:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+        bench_n = 0
+        bench_spec = { bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16,
+            edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 } }
+        "#,
+    )
+    .unwrap();
+    for _ in 0..4 {
+        app_frame(&mut s);
+    }
+    let cases: [(&str, &str); 9] = [
+        ("no-op", "bench_n = bench_n + 1"),
+        // Setters an OnUpdate calls every frame with the value already held: each is a write the
+        // reference invalidates for, and must not re-resolve the world.
+        (
+            "SetWidth same",
+            "bench_n = bench_n + 1; BenchHost:SetWidth(200)",
+        ),
+        (
+            "SetPoint same",
+            "bench_n = bench_n + 1; BenchHost:SetPoint('CENTER', 0, 0)",
+        ),
+        (
+            "SetText same",
+            "bench_n = bench_n + 1; BenchText:SetText('bench')",
+        ),
+        (
+            "SetTexture swap",
+            "bench_n = bench_n + 1; BenchArt:SetTexture(math.mod(bench_n, 2) == 0 and \
+             'Interface\\\\Buttons\\\\UI-CheckBox-Check' or \
+             'Interface\\\\Buttons\\\\UI-CheckBox-Up')",
+        ),
+        (
+            "SetWidth",
+            "bench_n = bench_n + 1; BenchHost:SetWidth(200 + math.mod(bench_n, 2))",
+        ),
+        (
+            "CreateTexture",
+            "bench_n = bench_n + 1; local t = BenchHost:CreateTexture(nil, 'ARTWORK'); \
+             t:SetWidth(4); t:SetHeight(4); t:SetPoint('TOPLEFT', BenchHost, 'TOPLEFT', \
+             math.mod(bench_n, 50), 0)",
+        ),
+        (
+            "CreateFrame",
+            "bench_n = bench_n + 1; local f = CreateFrame('Frame', nil, BenchHost); \
+             f:SetWidth(4); f:SetHeight(4); f:SetPoint('TOPLEFT', BenchHost, 'TOPLEFT', \
+             math.mod(bench_n, 50), 0)",
+        ),
+        (
+            "SetBackdrop",
+            "bench_n = bench_n + 1; BenchHost:SetBackdrop(bench_spec)",
+        ),
+    ];
+    const N: u32 = 200;
+    for (name, lua) in cases {
+        let (d0, s0, r0) = (s.layout_derivations(), s.layout_solves(), s.layout_rounds());
+        let mut widest = (0, 0);
+        let t = Instant::now();
+        for _ in 0..N {
+            s.run(lua).unwrap();
+            app_frame(&mut s);
+            std::hint::black_box(s.extract());
+            let (f, r) = s.layout_last_scope();
+            widest = (widest.0.max(f), widest.1.max(r));
+        }
+        println!(
+            "STRUCT {name:<15} {:.3} ms/iter  derivations/iter={:.2}  solves/iter={:.2}  \
+             rounds/iter={:.2}  widest scope={widest:?}",
+            ms(t) / f64::from(N),
+            (s.layout_derivations() - d0) as f64 / f64::from(N),
+            (s.layout_solves() - s0) as f64 / f64::from(N),
+            (s.layout_rounds() - r0) as f64 / f64::from(N),
+        );
+    }
+}
+
+/// A fast mouse sweep at 1000 Hz polling over the shipped UI at 60 frames a second, 17 moves a
+/// frame: what one frame's hover walks (`0x7660d0`) cost when only the frame's last position is
+/// walked, as before each move was a record of its own, and when every move is. Along the action
+/// bars and back up the screen's diagonal, one second each way; the tick and the solve run between
+/// frames, untimed.
+#[test]
+#[ignore = "bench, run explicitly"]
+fn a_fast_sweep_s_hover_walks_per_frame() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = settled_default_ui();
+    let w: f32 = s.eval("return GetScreenWidth()").unwrap();
+    let moves: Vec<(f32, f32)> = (0..2000)
+        .map(|i| {
+            let t = i as f32 / 1999.0;
+            if t < 0.5 {
+                (w * t * 2.0, 20.0)
+            } else {
+                let u = (t - 0.5) * 2.0;
+                (w * (1.0 - u), 768.0 * u)
+            }
+        })
+        .collect();
+    const PER_FRAME: usize = 17;
+    for (label, every) in [("last move only", false), ("every move", true)] {
+        let (mut walks, mut total, mut worst) = (0u32, 0.0f64, 0.0f64);
+        for chunk in moves.chunks(PER_FRAME) {
+            let t = Instant::now();
+            let walked: &[(f32, f32)] = if every {
+                chunk
+            } else {
+                &chunk[chunk.len() - 1..]
+            };
+            for &(x, y) in walked {
+                std::hint::black_box(s.mouse_move(x, y));
+                walks += 1;
+            }
+            let f = ms(t);
+            total += f;
+            worst = worst.max(f);
+            app_frame_ticked(&mut s, 1.0 / 60.0);
+        }
+        let frames = moves.len().div_ceil(PER_FRAME);
+        println!(
+            "HOVER SWEEP {label:<15} {:.3} ms/frame mean  {worst:.3} worst  {:.1} us/walk  \
+             ({walks} walks, {frames} frames)",
+            total / frames as f64,
+            total * 1000.0 / f64::from(walks),
+        );
+    }
 }

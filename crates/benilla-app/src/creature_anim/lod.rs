@@ -201,6 +201,7 @@ mod tests {
                 anim_id: 0,
                 seq_index: 0,
                 node,
+                blend_node: None,
                 looping: true,
                 duration: DUR,
                 move_speed: 0.0,
@@ -221,6 +222,7 @@ mod tests {
                 arm_nodes: None,
                 upper_node: None,
                 frequency: 0,
+                variation_next: None,
                 replay: (0, 0),
                 poses_bones: true,
             }],
@@ -416,6 +418,7 @@ mod tests {
                     pet_family: 0,
                     rank: 0,
                     type_flags: crate::names::type_flags::MORE_AUDIBLE,
+                    pet_spell_list: 0,
                     civilian: false,
                     racial_leader: false,
                     display_id: 0,
@@ -512,7 +515,6 @@ mod tests {
                 name_set: 0,
                 visible: vec![false, false],
                 interior_fog: vec![false, false],
-                liquid_visited: vec![false, false],
                 flooded: vec![None, None],
             })
             .id();

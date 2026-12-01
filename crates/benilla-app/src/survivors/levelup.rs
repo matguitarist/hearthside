@@ -5,10 +5,10 @@ use bevy::prelude::*;
 
 use super::hud::{self, centered_bundle, HudFont, LevelUpRoot, LevelUpSub, Offer, DIM_GREY};
 use super::{Phase, Rng, Run};
-use crate::glue::art::GlueArt;
-use crate::glue::widgets::{glue_button, GlueBtnKind, GlueDisabled};
-use crate::glue::GlueClicks;
-use crate::sound::GlueSound;
+use crate::sound::click::GlueSound;
+use crate::survivors::glue::art::GlueArt;
+use crate::survivors::glue::widgets::{glue_button, GlueBtnKind, GlueDisabled};
+use crate::survivors::glue::GlueClicks;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LevelUpAction {
@@ -88,6 +88,7 @@ pub(super) fn build_levelup(
 
 /// The buttons and their keys, and the lines that show what is left and whether a banish waits.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 pub(super) fn levelup(
     clicks: Res<GlueClicks>,
     keys: Res<ButtonInput<KeyCode>>,

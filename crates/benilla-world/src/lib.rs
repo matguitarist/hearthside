@@ -129,10 +129,10 @@ pub mod log_ring;
 
 /// macOS `Cmd+Q`, re-pointed at the window close so the shutdown systems run.
 pub mod mac_quit;
-pub mod metalfx;
 pub mod map_proj;
 pub mod mat_anim_table;
 pub mod mesh_tag;
+pub mod metalfx;
 pub mod model_fade;
 pub mod model_forms;
 pub mod model_render;
@@ -162,6 +162,7 @@ pub mod wdl;
 pub mod weather;
 pub mod wmo_portal;
 pub mod world_census;
+pub mod world_flags;
 pub mod world_map;
 pub mod world_plugins;
 pub mod world_point;

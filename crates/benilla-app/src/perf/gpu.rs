@@ -380,7 +380,9 @@ pub(crate) fn meter(app: &mut App) {
     render_app.insert_resource(GpuMsShared(shared));
     render_app.add_systems(
         Render,
-        (init_stamp, readback).chain().in_set(RenderSystems::Cleanup),
+        (init_stamp, readback)
+            .chain()
+            .in_set(RenderSystems::Cleanup),
     );
     let mut graph = render_app.world_mut().resource_mut::<RenderGraph>();
     graph.add_node(GpuStampBeginLabel, GpuStampNode { index: 0 });

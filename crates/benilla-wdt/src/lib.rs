@@ -80,6 +80,10 @@ pub struct GlobalWmo {
     pub doodad_set: u16,
     /// MODF name-set index, the placement's `WMOAreaTable.NameSetID` variant.
     pub name_set: u16,
+    /// The entry's bounding box in the file's axes, its lower and upper corners (`+0x20`,
+    /// `+0x2c`); the reference makes the def's world box from them about origin 0
+    /// (`0x6948a6`-`0x6948c5` → `0x695650`).
+    pub extents: [[f32; 3]; 2],
 }
 
 /// A parsed WDT: the 64×64 tile-existence grid, plus the global WMO on a WMO-only map.
@@ -88,6 +92,9 @@ pub struct WdtFile {
     /// `has_adt` per tile, indexed `y * 64 + x` (the on-disk MAIN order).
     has_adt: Vec<bool>,
     global_wmo: Option<GlobalWmo>,
+    /// `MPHD` dword 0 bit 0 alone: the client's map-is-one-object flag (`[0xc9e384]`, `0x694810`
+    /// to `0x694904`), set with or without a usable placement.
+    one_object: bool,
 }
 
 impl WdtFile {
@@ -100,6 +107,12 @@ impl WdtFile {
             y,
             has_adt: self.has_adt[y * MAP_SIZE + x],
         })
+    }
+
+    /// Whether `MPHD` bit 0 is set: the flag the client's area query tests (`0x6703a4`), which
+    /// makes the map's `Map.dbc` area the answer for every entity.
+    pub fn is_one_object(&self) -> bool {
+        self.one_object
     }
 
     /// The map's one building, on a WMO-only map (`MPHD` bit 0).
@@ -199,13 +212,18 @@ impl<R: Read + Seek> WdtReader<R> {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "WDT missing MAIN chunk")
         })?;
         // The flag and a placement, or no global WMO: a stray header bit must not hide the grid.
+        let one_object = wmo_only;
         let global_wmo = match (wmo_only, wmo_path, modf) {
             (true, Some(model), Some(e)) => Some(GlobalWmo {
                 model,
                 position: [f32_at(&e, 8), f32_at(&e, 12), f32_at(&e, 16)],
                 rotation: [f32_at(&e, 20), f32_at(&e, 24), f32_at(&e, 28)],
-                // 0x20..0x38 is the bounding box. `uniqueId` at +4 is unread: the reference
-                // overwrites it from its own counter (`0xc9a320`).
+                // `uniqueId` at +4 is unread: the reference overwrites it from its own counter
+                // (`0xc9a320`).
+                extents: [
+                    [f32_at(&e, 32), f32_at(&e, 36), f32_at(&e, 40)],
+                    [f32_at(&e, 44), f32_at(&e, 48), f32_at(&e, 52)],
+                ],
                 doodad_set: u16_at(&e, 58),
                 name_set: u16_at(&e, 60),
             }),
@@ -214,6 +232,7 @@ impl<R: Read + Seek> WdtReader<R> {
         Ok(WdtFile {
             has_adt,
             global_wmo,
+            one_object,
         })
     }
 }
@@ -315,7 +334,9 @@ mod tests {
             for (i, v) in [1.0f32, 180.0, 2.0].iter().enumerate() {
                 e[20 + i * 4..24 + i * 4].copy_from_slice(&v.to_le_bytes()); // rotation
             }
-            // 0x20..0x38, the bounding box, left zero: unread.
+            for (i, v) in [-4.0f32, -1.0, -6.0, 8.0, 3.0, 9.0].iter().enumerate() {
+                e[32 + i * 4..36 + i * 4].copy_from_slice(&v.to_le_bytes()); // extents
+            }
             e[56..58].copy_from_slice(&7u16.to_le_bytes()); // flags, unread
             e[58..60].copy_from_slice(&3u16.to_le_bytes()); // doodadSet
             e[60..62].copy_from_slice(&5u16.to_le_bytes()); // nameSet
@@ -332,6 +353,7 @@ mod tests {
         assert_eq!(g.position, [11.0, 22.0, 33.0]);
         assert_eq!(g.rotation, [1.0, 180.0, 2.0]);
         assert_eq!((g.doodad_set, g.name_set), (3, 5));
+        assert_eq!(g.extents, [[-4.0, -1.0, -6.0], [8.0, 3.0, 9.0]]);
         assert!(!wdt.get_tile(32, 32).expect("in range").has_adt);
     }
 
@@ -342,9 +364,12 @@ mod tests {
         // Nor a file with the bit but no placement,
         let half = parse(synth_wmo_only_wdt(true, false)).expect("parses");
         assert!(half.global_wmo().is_none());
+        assert!(half.is_one_object(), "the client's flag is the bit alone");
         // nor one with the placement but no bit.
         let unflagged = parse(synth_wmo_only_wdt(false, true)).expect("parses");
         assert!(unflagged.global_wmo().is_none());
+        assert!(!unflagged.is_one_object());
+        assert!(!wdt.is_one_object());
     }
 
     #[test]

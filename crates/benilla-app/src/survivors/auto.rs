@@ -90,7 +90,7 @@ impl Auto {
 }
 
 pub(super) fn from_env() -> Option<Auto> {
-    let want = crate::webenv::var("WOW_SURVIVORS_AUTO")?;
+    let want = std::env::var("WOW_SURVIVORS_AUTO").ok()?;
     let (name, mode) = want.trim().split_once(':').unwrap_or((want.trim(), ""));
     let idle = mode.eq_ignore_ascii_case("idle");
     let late = mode.eq_ignore_ascii_case("late");
@@ -109,7 +109,7 @@ pub(super) fn from_env() -> Option<Auto> {
         .iter()
         .position(|c| c.name.eq_ignore_ascii_case(name))
         .unwrap_or(0);
-    let map = crate::webenv::var("WOW_SURVIVORS_MAP").map_or(0, |m| {
+    let map = std::env::var("WOW_SURVIVORS_MAP").ok().map_or(0, |m| {
         let m = m.trim().to_ascii_lowercase();
         m.parse::<usize>()
             .ok()
@@ -470,6 +470,7 @@ pub(super) fn gpu_log(
 /// What [`drive`] has no parameters left for: `:map` opens the world map 20 seconds into the run,
 /// captures it and shuts it; `:idle` takes the results' Play Again.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 pub(super) fn extra(
     mut commands: Commands,
     time: Res<Time<Real>>,

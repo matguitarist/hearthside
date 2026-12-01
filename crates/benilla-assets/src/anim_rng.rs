@@ -37,18 +37,14 @@ impl AnimRng {
     }
 
     /// The reference's `srand(GetTickCount())`: a wall-clock seed, once per process. Deviation: a
-    /// capture run (`deterministic`) keeps the default seed, so its frames reproduce.
+    /// capture run (`deterministic`) keeps the default seed, because that way its frames reproduce.
     pub fn seed_for_session(&mut self, deterministic: bool) {
         if deterministic {
             return;
         }
         // `GetTickCount` counts milliseconds since boot; wall-clock milliseconds stand in for it.
-        #[cfg(not(target_arch = "wasm32"))]
-        use std::time::SystemTime;
-        #[cfg(target_arch = "wasm32")]
-        use web_time::SystemTime;
-        self.0 = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
+        self.0 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_millis() as u32);
     }
 }

@@ -93,15 +93,17 @@ fn read_guid_list(r: &mut impl Read) -> io::Result<Vec<u64>> {
     Ok(guids)
 }
 
-/// Parse an `SMSG_UPDATE_OBJECT` body: the count, the has-transport byte, then each `Object`.
-pub(super) fn read_update_object(r: &mut impl Read) -> io::Result<Vec<Object>> {
+/// Parse an `SMSG_UPDATE_OBJECT` body: the count, the header byte, then each `Object`. The byte
+/// (`0x4651c1`), nonzero, runs the first pass over top-nibble 6 and 8 guids
+/// ([`crate::guid::first_pass`], `0x46520e`); vmangos names it `hasTransport` (`Map.cpp:1695`).
+pub(super) fn read_update_object(r: &mut impl Read) -> io::Result<(bool, Vec<Object>)> {
     let amount_of_objects = read_u32_le(r)?;
-    let _has_transport = read_u8(r)?;
+    let first_pass = read_u8(r)? != 0;
     let mut objects = Vec::with_capacity(capacity_hint(amount_of_objects, 0xFFFF));
     for _ in 0..amount_of_objects {
         objects.push(Object::read(r)?);
     }
-    Ok(objects)
+    Ok((first_pass, objects))
 }
 
 #[cfg(test)]
@@ -134,5 +136,18 @@ mod tests {
         // An abandoned slot: the server zeroes the id and the pair.
         let f = ObjectFields::from_pairs(&[(198, 0), (199, 0), (200, 0)]);
         assert_eq!(f.player_quest_log(0).map(|s| s.quest_id), Some(0));
+    }
+
+    #[test]
+    fn quest_log_window_is_every_slot_raw_and_zero_where_absent() {
+        // A group mate's view: ids alone in slots 0 and 19, the private dwords never sent; slot 2
+        // carries a count-state dword, kept as sent rather than unpacked.
+        let f = ObjectFields::from_pairs(&[(198, 783), (198 + 57, 7), (205, 0x0100_0005)]);
+        let w = f.player_quest_log_window();
+        assert_eq!(w.len(), usize::from(PLAYER_QUEST_LOG_SLOTS));
+        assert_eq!(w[0], [783, 0, 0]);
+        assert_eq!(w[1], [0, 0, 0]);
+        assert_eq!(w[2], [0, 0x0100_0005, 0]);
+        assert_eq!(w[19], [7, 0, 0]);
     }
 }

@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use super::data::Weapon;
 use super::RunEntity;
-use crate::combat_text::CombatTextSpawn;
+use crate::combat_text::{CombatTextSpawn, TextBody};
 use crate::creature_anim::{CastEvent, CastEventKind, PlaySeq, SpellGoTargets, SwingMessage};
 use crate::net::{FieldChanged, Guid, NetEntity, ObjectStore};
 
@@ -375,6 +375,7 @@ impl Marks {
         pairs.push((FIELD_AURAFLAGS + u16::from(self.base >> 3), word));
         store.0.merge(ObjectFields::from_pairs(&pairs));
         fields.write(FieldChanged {
+            at: crate::lanes::stamp(),
             entity,
             guid,
             kind: ObjectType::Unit,
@@ -407,15 +408,21 @@ impl Fx<'_> {
             spell_id: spell,
             kind: CastEventKind::Go,
             seq,
+            at: None,
         });
         self.gos.write(SpellGoTargets {
-            caster,
+            caster: Some(caster),
             spell_id: spell,
             hits: hits.iter().copied().take(MAX_VISUAL_HITS).collect(),
             misses: Vec::new(),
+            source: None,
             dest,
+            // As a 1.12 server's GO marks them: DEST_LOCATION alone for a cast at a point, UNIT for
+            // one at units, so the launcher flies at the point or per unit as it would online.
+            target_mask: if dest.is_some() { 0x40 } else { 0x2 },
             ammo_display_id: None,
             seq,
+            at: None,
         });
     }
 
@@ -427,8 +434,10 @@ impl Fx<'_> {
             spell_id: spell,
             kind: CastEventKind::Impact {
                 weapon_visual: None,
+                wound: false,
             },
             seq,
+            at: None,
         });
     }
 
@@ -441,6 +450,7 @@ impl Fx<'_> {
             hit_info: 0x2,
             victim_state: 1,
             damage: damage.max(0.0) as u32,
+            school: 0,
             displayed: false,
             seq,
         });
@@ -450,7 +460,7 @@ impl Fx<'_> {
     pub fn label(&mut self, anchor: Entity, text: String, color: u32) {
         self.text.write(CombatTextSpawn {
             anchor,
-            text,
+            text: TextBody::Literal(text),
             category: 0,
             color: Some(color),
         });
@@ -461,7 +471,7 @@ impl Fx<'_> {
         let shown = amount.round().max(1.0) as i64;
         self.text.write(CombatTextSpawn {
             anchor,
-            text: shown.to_string(),
+            text: TextBody::Literal(shown.to_string()),
             category: if crit { 2 } else { 0 },
             color: Some(color),
         });

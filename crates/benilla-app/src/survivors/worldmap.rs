@@ -23,8 +23,8 @@ use super::hud::{centered_bundle, HudFont, PauseRoot, DIM_GREY, GOLD_TONE};
 use super::panels::{dialog, PanelBuilt, PauseBox};
 use super::{Phase, Selection};
 use crate::area::AreaTableRes;
-use crate::glue::art::GlueArt;
-use crate::sound::GlueSound;
+use crate::sound::click::GlueSound;
+use crate::survivors::glue::art::GlueArt;
 
 /// The page the art covers, in its own pixels: four tiles across, three down, the last row and
 /// column cut short.
@@ -47,6 +47,7 @@ pub(super) struct MapPage;
 pub(super) struct MapTitle;
 
 /// The map's dialog in the pause root, hidden until opened.
+#[allow(clippy::type_complexity)]
 pub(super) fn build_map(
     mut commands: Commands,
     roots: Query<Entity, (With<PauseRoot>, With<PanelBuilt>, Without<MapBuilt>)>,
@@ -226,7 +227,7 @@ pub(super) fn fill_map(
         }
 
         if let Ok(h) = hero.single() {
-            let arrow = crate::minimap::blips::PLAYER_ARROW_TEXTURE;
+            let arrow = super::minimap::PLAYER_ARROW_TEXTURE;
             if let Some(image) = assets.sprite_texture(&format!("{arrow}.blp"), &mut images) {
                 // North up and the yaw counter-clockwise from it, as on the minimap.
                 let yaw = h.rotation.to_euler(EulerRot::YXZ).0;

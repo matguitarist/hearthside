@@ -1,11 +1,13 @@
 //! The guild tabard designer: the `TabardModel` method table (`0x84ee40`) and the window's two
 //! globals. Its state is five ints on the frame, which the constructor leaves unwritten until
-//! `InitializeTabardColors()` seeds them; the app pushes the guild record and save latch and runs
-//! the save's fourteen checks (`0x5e03f0`).
+//! `InitializeTabardColors()` seeds them; the guild record and the save latch are read through the
+//! lent host at the call ([`TabardHostQuery`]), and the host runs the save's fourteen checks inside
+//! the call (`0x5e03f0`).
 
 use mlua::{Lua, Value};
 
 use super::binding_abi::number_arg;
+use super::live::{ask, LiveQuery};
 use super::object::{decode_id, frame_handle_of};
 use super::region::region_handle_of;
 use super::Model;
@@ -30,7 +32,7 @@ pub fn emblem_mask_path(texture: &str) -> Option<&str> {
     texture.strip_prefix(EMBLEM_MASK_TOKEN)
 }
 
-/// The designer's two host-side facts, pushed by the app.
+/// The designer's two host-side facts, read at the call ([`TabardHostQuery`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct TabardHost {
     /// The cached guild record's emblem fields, `-1` each when undesigned; `None` until cached.
@@ -39,29 +41,55 @@ pub struct TabardHost {
     pub save_pending: bool,
 }
 
-/// What the designer asks the app to do.
+/// The question: [`TabardHost`] now, the record by the player's `PLAYER_GUILDID` (`0x560e30` on
+/// `0xc0e1ec`) and the latch `0xc4d780` (`0x5f0800`).
+pub struct TabardHostQuery;
+
+impl LiveQuery for TabardHostQuery {
+    type Answer = TabardHost;
+}
+
+/// The two facts now: the host's, else the VM's copy, which only a test sets (every production
+/// entry that runs Lua lends the host).
+fn host(lua: &Lua, model: &Model) -> TabardHost {
+    ask(lua, &TabardHostQuery).unwrap_or(model.tabard_host)
+}
+
+/// The designer's verbs the host applies inside their calls ([`super::ScriptCall::Tabard`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TabardIntent {
-    /// `Save()`: the five values, for the checks and the send.
+pub enum TabardCall {
+    /// `Save()` (`0x502bd0`): the five values, for the checks and the send (`0x5e03f0`).
     Save([i32; 5]),
-    /// `CloseTabardCreation()`.
+    /// `CloseTabardCreation()` (`0x4f5900`): the close core `0x4f58a0`, its latch release, its
+    /// cell and its `CLOSE_TABARD_FRAME` (`0x4f58f8`).
     Close,
 }
 
 impl super::UiScript {
-    /// Push the guild record and the save latch.
+    /// Set the VM's copy of the guild record and the save latch, which the getters read with no
+    /// host to ask.
     pub fn set_tabard_host(&mut self, host: TabardHost) {
         self.model_mut().tabard_host = host;
     }
 
-    /// The design the app previews on the player's body, `None` before the seed.
+    /// The design the app previews on the player's body, `None` before the seed and after the
+    /// close.
     pub fn tabard_design(&self) -> Option<[i32; 5]> {
         self.model_ref().tabard_preview
     }
 
-    /// The queued intents since the last drain.
-    pub fn take_tabard_intents(&mut self) -> Vec<TabardIntent> {
-        std::mem::take(&mut self.model_mut().tabard_intents)
+    /// The close core's undo of the preview (`0x4f58ce` → `0x5e0830`): the body wears its own
+    /// tabard again until a method repaints it.
+    pub fn end_tabard_preview(&mut self) {
+        self.model_mut().tabard_preview = None;
+    }
+
+    /// The designer's calls a harness VM kept ([`Self::keep_calls`]), in call order.
+    pub fn take_tabard_calls(&mut self) -> Vec<TabardCall> {
+        self.take_calls_where(|call| match call {
+            super::ScriptCall::Tabard(call) => Some(*call),
+            _ => None,
+        })
     }
 }
 
@@ -111,9 +139,8 @@ fn draw(rand: u32, count: i32) -> i32 {
 /// A clock-seeded generator in place of the reference's table-driven one (`0x4531e0`); only the
 /// range law above is the reference's.
 fn random_words() -> impl Iterator<Item = u32> {
-    // `web_time`, not `std`: a browser has no `SystemTime` behind that name and panics on it.
-    let nanos = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0x9E37_79B9_7F4A_7C15);
     let mut x = nanos | 1;
@@ -191,11 +218,14 @@ fn emblem_texture(lua: &Lua, this: Value, texture: Value, upper: bool) -> mlua::
         return Err(wrong());
     }
     let path = emblem_path(design(&model, h), half);
+    model.set_texel(
+        rh,
+        super::texel::TexSet::Own(Some(format!("{EMBLEM_MASK_TOKEN}{path}"))),
+    );
     let data = model.region_data.entry(rh).or_default();
-    data.texture = Some(format!("{EMBLEM_MASK_TOKEN}{path}"));
-    data.fill = None;
     data.portrait_unit = None;
     data.circular = false;
+    model.note_art(rh);
     Ok(())
 }
 
@@ -209,28 +239,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let h = this_tabard(lua, &this)?;
             let host = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                if !model.unit("player").is_some_and(|u| u.exists) {
+                if !crate::script::unit::view(lua, &model, "player").is_some_and(|u| u.exists) {
                     return Ok(());
                 }
-                model.tabard_host
+                host(lua, &model)
             };
             store(lua, h, seed(host));
             Ok(())
         })?,
     )?;
 
-    // `0x502bd0`: the app runs the fourteen checks on the queued five.
+    // `0x502bd0`: the host runs the fourteen checks on the five inside the call.
     m.set(
         "Save",
         lua.create_function(|lua, this: Value| {
             let h = this_tabard(lua, &this)?;
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            if !model.unit("player").is_some_and(|u| u.exists) {
-                return Ok(());
-            }
-            let five = design(&model, h);
-            model.tabard_intents.push(TabardIntent::Save(five));
-            Ok(())
+            let five = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                if !crate::script::unit::view(lua, &model, "player").is_some_and(|u| u.exists) {
+                    return Ok(());
+                }
+                design(&model, h)
+            };
+            super::calls::submit(lua, super::ScriptCall::Tabard(TabardCall::Save(five)))
         })?,
     )?;
 
@@ -307,9 +338,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "CanSaveTabardNow",
         lua.create_function(|lua, _: mlua::MultiValue| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let can = model.unit("player").is_some_and(|u| u.exists)
-                && model.tabard_host.guild_record.is_some()
-                && !model.tabard_host.save_pending;
+            let host = host(lua, &model);
+            let can = crate::script::unit::view(lua, &model, "player").is_some_and(|u| u.exists)
+                && host.guild_record.is_some()
+                && !host.save_pending;
             Ok(if can { Value::Integer(1) } else { Value::Nil })
         })?,
     )?;
@@ -321,16 +353,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetTabardCreationCost",
         lua.create_function(|_, ()| Ok(i64::from(TABARD_CREATION_COST)))?,
     )?;
-    // `0x4f5900`, no packet: the app runs the close (`0x4f58a0`) and its `CLOSE_TABARD_FRAME`,
-    // gated on a stored vendor.
+    // `0x4f5900`, no packet: the close core (`0x4f58a0`) and its `CLOSE_TABARD_FRAME`, gated on a
+    // stored vendor, inside the call.
     g.set(
         "CloseTabardCreation",
         lua.create_function(|lua, _: mlua::MultiValue| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .tabard_intents
-                .push(TabardIntent::Close);
-            Ok(())
+            super::calls::submit(lua, super::ScriptCall::Tabard(TabardCall::Close))
         })?,
     )?;
     Ok(())
@@ -518,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn can_save_is_one_or_nil_over_the_three_conjuncts_and_save_and_close_queue_intents() {
+    fn can_save_is_one_or_nil_over_the_three_conjuncts_and_save_and_close_are_calls() {
         let mut s = vm();
         s.set_tabard_host(TabardHost {
             guild_record: None,
@@ -547,11 +575,14 @@ mod tests {
                 .unwrap(),
             "never resolves this: a dot-call is fine"
         );
+        s.keep_calls();
         s.run("t:InitializeTabardColors() t:Save() CloseTabardCreation()")
             .unwrap();
-        let intents = s.take_tabard_intents();
-        assert!(matches!(intents[0], TabardIntent::Save(_)));
-        assert_eq!(intents[1], TabardIntent::Close);
-        assert!(s.take_tabard_intents().is_empty());
+        let calls = s.take_tabard_calls();
+        assert!(
+            matches!(calls[..], [TabardCall::Save(_), TabardCall::Close]),
+            "{calls:?}"
+        );
+        assert!(s.take_tabard_calls().is_empty());
     }
 }

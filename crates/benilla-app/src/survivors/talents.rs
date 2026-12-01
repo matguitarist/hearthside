@@ -21,9 +21,9 @@ use super::hud::{
 use super::menu::{DeleteOpen, MenuBuilt, MenuStep};
 use super::profile::Profile;
 use super::{Phase, Run, Stats};
-use crate::glue::art::GlueArt;
-use crate::glue::widgets::{glue_button, GlueBtnKind};
-use crate::glue::GlueClicks;
+use crate::survivors::glue::art::GlueArt;
+use crate::survivors::glue::widgets::{glue_button, GlueBtnKind};
+use crate::survivors::glue::GlueClicks;
 
 /// Talents in a tree, and trees in a class.
 pub(super) const PER_TREE: usize = 5;
@@ -691,7 +691,7 @@ pub(super) fn plugin(app: &mut App) {
                 .chain()
                 .after(super::menu::build_menu)
                 .after(super::menu::menu_clicks)
-                .before(crate::glue::GlueVisuals),
+                .before(crate::survivors::glue::GlueVisuals),
         )
         .add_systems(
             Update,
@@ -955,7 +955,7 @@ fn talents(
         Query<(&CellRank, &mut Text, &mut TextColor)>,
         Query<(&CellEffect, &mut Text, &mut TextColor)>,
     )>,
-    mut sounds: MessageWriter<crate::sound::GlueSound>,
+    mut sounds: MessageWriter<crate::sound::click::GlueSound>,
 ) {
     let menu = *phase.get() == Phase::Menu;
     for mut node in &mut nodes.p1() {
@@ -982,7 +982,7 @@ fn talents(
             TalentAction::Close => open.0 = false,
             TalentAction::Reset => {
                 if profile.reset_talents() {
-                    sounds.write(crate::sound::GlueSound("LOOTWINDOWCOINSOUND"));
+                    sounds.write(crate::sound::click::GlueSound("LOOTWINDOWCOINSOUND"));
                 }
             }
         }
@@ -991,7 +991,7 @@ fn talents(
         open.0 = false;
     }
     if open.0 != was {
-        sounds.write(crate::sound::GlueSound(if open.0 {
+        sounds.write(crate::sound::click::GlueSound(if open.0 {
             "igMainMenuOpen"
         } else {
             "igMainMenuClose"
@@ -1006,7 +1006,7 @@ fn talents(
     if open.0 {
         for (e, &Cell(slot), _, _) in &cells {
             if clicks.hit(e) && profile.learn(slot) {
-                sounds.write(crate::sound::GlueSound("igAbilityIconPickup"));
+                sounds.write(crate::sound::click::GlueSound("igAbilityIconPickup"));
             }
         }
     }

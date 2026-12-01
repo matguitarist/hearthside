@@ -48,7 +48,11 @@ fn statement(name: &str, pass: &str, change_password: bool) -> Result<String, &'
     let password = NormalizedString::new(pass)
         .map_err(|_| "The password may hold only plain letters, digits and symbols.")?;
     let (salt, verifier) = benilla_srp::generate_account(&username, &password);
-    let (user, v, s) = (username.as_ref(), big_endian_hex(&verifier), big_endian_hex(&salt));
+    let (user, v, s) = (
+        username.as_ref(),
+        big_endian_hex(&verifier),
+        big_endian_hex(&salt),
+    );
     Ok(if change_password {
         format!("UPDATE account SET v = '{v}', s = '{s}' WHERE username = '{user}';")
     } else {
@@ -76,7 +80,9 @@ mod tests {
         let sql = statement("thrall", "pass", false).unwrap();
         assert!(sql.contains("'THRALL'"), "{sql}");
         let hex: Vec<&str> = sql.split('\'').skip(3).step_by(2).take(2).collect();
-        assert!(hex.iter().all(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())));
+        assert!(hex
+            .iter()
+            .all(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())));
         let update = statement("thrall", "pass", true).unwrap();
         assert!(update.starts_with("UPDATE") && update.ends_with("WHERE username = 'THRALL';"));
     }

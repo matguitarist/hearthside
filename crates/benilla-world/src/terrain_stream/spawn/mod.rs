@@ -10,8 +10,8 @@ use fx::{
     emitter_fade, spawn_emitters_for, spawn_lights_for, spawn_ribbons_for, spawn_wmo_lights_for,
 };
 
-use std::sync::Arc;
 use bevy::platform::time::Instant;
+use std::sync::Arc;
 
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
 use benilla_assets::{AdtTile, DoodadBase, M2Model, WmoModel};
@@ -143,6 +143,7 @@ pub(super) fn spawn_loaded_placements(
         by_id,
         materials: mat_cache,
         pending_spawns,
+        ..
     } = placements;
 
     // At most `SPAWN_BUDGET` per frame, resumed next frame through the `spawned` flags; the check
@@ -172,14 +173,18 @@ pub(super) fn spawn_loaded_placements(
                     // `CMapDoodadDef` `[+0xa4]` is only ever 0.0, 0.5 or 1.0. The 2.5 boost and its
                     // 3.3333/s ramp (`0x69e770`) belong to the entity light node (vtable
                     // `0x810810`), which a doodad lacks; the 2.5's one reader is `0x69e4ad`.
-                    let shade =
-                        match doodad_ground_shade(&streamer, &adt_tiles, p.transform.translation) {
-                            ShadeResolve::Ready(true) => ShadeSel::Shaded,
-                            ShadeResolve::Ready(false) => ShadeSel::Matte,
-                            // The ground tile is still decoding: wait, rather than bake the lit
-                            // fallback into a straddling tree whose tile lands a frame later.
-                            ShadeResolve::Pending => continue,
-                        };
+                    let shade = match doodad_ground_shade(
+                        &streamer,
+                        &adt_tiles,
+                        &asset_server,
+                        p.transform.translation,
+                    ) {
+                        ShadeResolve::Ready(true) => ShadeSel::Shaded,
+                        ShadeResolve::Ready(false) => ShadeSel::Matte,
+                        // The ground tile is still decoding: wait, rather than bake the lit
+                        // fallback into a straddling tree whose tile lands a frame later.
+                        ShadeResolve::Pending => continue,
+                    };
                     let (radius, center) = m2_fade(&m.bounds, p.transform.scale.x);
                     let anim_bound = m2_anim_bound(&m.bounds);
                     // The placement's one draw-set gate; a map doodad has no instance or rooms.
@@ -235,9 +240,8 @@ pub(super) fn spawn_loaded_placements(
                             .entity(*e)
                             .insert(crate::exterior_cull::ExteriorScene);
                     }
-                    // The collision hull, welded into the owner tile's batch, which carries the
-                    // `PickOccluder` clamp. A hull-less model (a tree canopy) stays pick-through,
-                    // as the reference's world trace tests only collision-flagged doodads.
+                    // The collision hull, welded into the owner tile's batch: the body's alone, as
+                    // the mouse pick tests the drawn batches (`interact::DoodadOccluders`).
                     if let Some((verts, tris)) = (!doodad_bodies_disabled())
                         .then(|| placement_collider_data(m.collision.as_ref(), &p.transform))
                         .flatten()
@@ -245,13 +249,10 @@ pub(super) fn spawn_loaded_placements(
                         if hull_weld_disabled() {
                             ents.push(
                                 commands
-                                    .spawn((
-                                        PendingCollider::new(
-                                            build_collider_task(verts, tris),
-                                            None,
-                                            !doodad_hulls_bare(),
-                                        ),
-                                        PickOccluder,
+                                    .spawn(PendingCollider::new(
+                                        build_collider_task(verts, tris),
+                                        None,
+                                        !doodad_hulls_bare(),
                                     ))
                                     .id(),
                             );
@@ -324,7 +325,6 @@ pub(super) fn spawn_loaded_placements(
                                 visible: vec![true; m.group_nav.len()],
                                 // Fogged only once a flood puts the group on the chain.
                                 interior_fog: vec![false; m.group_nav.len()],
-                                liquid_visited: vec![false; m.group_nav.len()],
                                 // MOGP `groupLiquid`: a room wholly submerged, with no liquid grid.
                                 flooded: m
                                     .group_nav
@@ -535,6 +535,7 @@ pub(super) fn spawn_loaded_placements(
             };
             p.spawned = true;
             p.entities = entities;
+            p.root_entities = p.entities.len();
             // The model landed; a WMO's just-resolved props join the pending count.
             *pending_spawns += p.doodads.iter().filter(|d| !d.spawned).count();
             *pending_spawns -= 1;
@@ -570,7 +571,12 @@ pub(super) fn spawn_loaded_placements(
             let shade = if matches!(d.light, PropLight::Interior { .. }) {
                 ShadeSel::Matte // interior lane; the selector is unread
             } else {
-                match doodad_ground_shade(&streamer, &adt_tiles, d.transform.translation) {
+                match doodad_ground_shade(
+                    &streamer,
+                    &adt_tiles,
+                    &asset_server,
+                    d.transform.translation,
+                ) {
                     ShadeResolve::Ready(true) => ShadeSel::Shaded,
                     ShadeResolve::Ready(false) => ShadeSel::Matte,
                     // The ground tile is still decoding: defer this prop a frame.
@@ -715,13 +721,10 @@ pub(super) fn spawn_loaded_placements(
                 if hull_weld_disabled() {
                     ents.push(
                         commands
-                            .spawn((
-                                PendingCollider::new(
-                                    build_collider_task(verts, tris),
-                                    None,
-                                    !doodad_hulls_bare(),
-                                ),
-                                PickOccluder,
+                            .spawn(PendingCollider::new(
+                                build_collider_task(verts, tris),
+                                None,
+                                !doodad_hulls_bare(),
                             ))
                             .id(),
                     );
@@ -952,6 +955,9 @@ mod retire_tests {
             portal_instance: None,
             refs: 1,
             owner: (0, 0),
+            map_box: None,
+            chunks: Vec::new(),
+            root_entities: 0,
         }
     }
 

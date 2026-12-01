@@ -154,6 +154,7 @@ mod tests {
             anim_id,
             seq_index: node,
             node: AnimationNodeIndex::new(node),
+            blend_node: None,
             looping,
             duration: 1.0,
             move_speed: 0.0,
@@ -166,6 +167,7 @@ mod tests {
             arm_nodes: None,
             upper_node: None,
             frequency: 0,
+            variation_next: None,
             replay: (0, 0),
             poses_bones: true,
         }

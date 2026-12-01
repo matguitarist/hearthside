@@ -61,7 +61,8 @@ pub struct MipLevel {
 }
 
 impl DecodedBlp {
-    /// The authored chain length: `max(log2 w, log2 h)` with mipmaps, else 0 (`mips` still holds
+    /// The authored chain length with mipmaps, `floor(log2(max(w, h))) + 1` (`0x5a4ac0`, stored at
+    /// `0x5a83fb`), else 0 (`mips` still holds
     /// level 0).
     pub fn mip_chain_count(&self) -> usize {
         self.mip_chain_count
@@ -74,11 +75,14 @@ const PALETTE_SIZE: usize = 256 * 4;
 /// A cap on the header's dimensions, which size the buffers (1.12 art stops at 1024×1024).
 const MAX_DIM: u32 = 8192;
 
+/// The levels from `width` by `height` down to 1 by 1: `0x5a4ac0`, and `0x44ae70` for a TGA's.
+pub fn full_mip_count(width: u32, height: u32) -> usize {
+    width.max(height).max(1).ilog2() as usize + 1
+}
+
 fn mip_chain_count(width: u32, height: u32, has_mipmaps: bool) -> usize {
     if has_mipmaps {
-        let w = (width as f32).log2() as usize;
-        let h = (height as f32).log2() as usize;
-        w.max(h)
+        full_mip_count(width, height)
     } else {
         0
     }
@@ -196,10 +200,17 @@ fn parse_header(bytes: &[u8]) -> Result<Header<'_>> {
         return Err(Error::DimensionsTooLarge { width, height });
     }
 
-    // A 256-entry BGRA palette always follows the header; only Raw1 reads it.
-    let palette = bytes
-        .get(HEADER_SIZE..HEADER_SIZE + PALETTE_SIZE)
-        .ok_or(Error::BadColorMap)?;
+    // Only a paletted BLP (compression 1) reads the 256-entry BGRA palette. 1.12.1's parse copies
+    // the 1172-byte header with no length check (`0x5a83b0`, `0x5a83da`) and fails only on the
+    // magic and type, so a DXT or raw file shorter than the palette window (a 16x16 DXT5 icon is
+    // 516 bytes) opens.
+    let palette = if compression == 1 {
+        bytes
+            .get(HEADER_SIZE..HEADER_SIZE + PALETTE_SIZE)
+            .ok_or(Error::BadColorMap)?
+    } else {
+        &[]
+    };
 
     let chain = mip_chain_count(width, height, has_mipmaps);
     Ok(Header {
@@ -229,27 +240,25 @@ impl Header<'_> {
             .ok_or(Error::OutOfBounds { level })
     }
 
-    /// DXTC level `level` as the reference reads it: `bpp·max(4,w)·max(4,h)/8` bytes from the
-    /// level's offset, never the header's size (`0x5a8555` points each level into the file;
-    /// OpenGL sizes the read at `0x59f4e6`–`0x59f515`, Direct3D copies `max(4,w)·max(4,h)` bytes
-    /// via `0x5a5780`). The encoder stores `max(1, (w/4)·(h/4))` blocks, one for a 2×16 level
-    /// whose grid needs four, so a short level takes the next levels' bytes. Deviation: past the
-    /// file's end [`pad_to`] zero-fills, because the reference reads stale buffer bytes there.
-    fn dxt_level_span<'b>(
-        &self,
-        bytes: &'b [u8],
-        level: usize,
-        need: usize,
-    ) -> Result<Option<&'b [u8]>> {
-        let Some(stored) = self.level_data(bytes, level)? else {
-            return Ok(None);
-        };
-        if stored.len() >= need {
-            return Ok(Some(stored));
-        }
+    /// `need` bytes from level `level`'s offset, never the header's size: DXTC is
+    /// `bpp·max(4,w)·max(4,h)/8` (OpenGL sizes the read at `0x59f4e6`–`0x59f515`, Direct3D copies
+    /// `max(4,w)·max(4,h)` bytes via `0x5a5780`), so a level the encoder stored as one block where
+    /// its grid needs four takes the next levels' bytes; palettized is [`palette_level_bytes`]
+    /// (`0x5a8ce0` gets the dimensions and the data pointer, no size). Deviation: past the file's
+    /// end [`pad_to`] zero-fills, because the reference reads stale buffer bytes there.
+    fn level_span<'b>(&self, bytes: &'b [u8], level: usize, need: usize) -> &'b [u8] {
         let off = self.offsets[level] as usize;
-        let end = (off + need).min(bytes.len());
-        Ok(Some(&bytes[off..end]))
+        let start = off.min(bytes.len());
+        let end = off.saturating_add(need).min(bytes.len());
+        &bytes[start..end]
+    }
+
+    /// Whether a DXTC chain ends before level `level`, at a zero size or offset: the file load
+    /// `0x5a8430` points DXTC levels into the file while the size is non-zero (`0x5a8558`,
+    /// `0x5a8585`); its palette path (`0x5a8590` to `0x5a86af`) never reads the size, so a
+    /// palettized chain runs to the formula's count.
+    fn dxt_chain_ends(&self, level: usize) -> bool {
+        level > 0 && (self.sizes[level] == 0 || self.offsets[level] == 0)
     }
 
     /// The DXTC form by `alpha_type`. Any other value (a stale `2` on alpha-less particle atlases)
@@ -266,23 +275,28 @@ impl Header<'_> {
 /// Decode a BLP2 texture (raw archive bytes) to RGBA8 mip levels.
 pub fn decode(bytes: &[u8]) -> Result<DecodedBlp> {
     let h = parse_header(bytes)?;
-    // Level 0 always, then deeper levels up to the chain count while the file carries them.
+    // Level 0 always, then deeper levels up to the chain count; a DXTC or raw chain ends early.
     let n = h.chain.clamp(1, 16);
 
     let mut mips = Vec::with_capacity(n);
     for level in 0..n {
         let (lw, lh) = level_size(h.width, h.height, level);
-        let data = if h.compression == 2 {
-            let texels = h.dxt_texels();
-            h.dxt_level_span(bytes, level, texels.level_bytes(lw, lh))?
-        } else {
-            h.level_data(bytes, level)?
+        let data = match h.compression {
+            2 => {
+                let need = h.dxt_texels().level_bytes(lw, lh);
+                (!h.dxt_chain_ends(level)).then(|| h.level_span(bytes, level, need))
+            }
+            1 => Some(h.level_span(bytes, level, palette_level_bytes(lw, lh, h.alpha_bits))),
+            _ => h.level_data(bytes, level)?,
         };
         let Some(data) = data else {
             break;
         };
         let rgba = match h.compression {
-            1 => decode_raw1(h.palette, data, lw, lh, h.alpha_bits),
+            1 => {
+                let need = palette_level_bytes(lw, lh, h.alpha_bits);
+                decode_raw1(h.palette, &pad_to(data, need), lw, lh, h.alpha_bits)
+            }
             2 => decode_dxt(data, lw, lh, h.dxt_texels()),
             3 => decode_raw3(data, lw, lh),
             other => return Err(Error::UnknownCompression(other)),
@@ -317,16 +331,19 @@ pub fn decode_native(bytes: &[u8]) -> Result<NativeBlp> {
     for level in 0..n {
         let (lw, lh) = level_size(h.width, h.height, level);
         let need = texels.level_bytes(lw, lh);
-        let data = if h.compression == 2 {
-            h.dxt_level_span(bytes, level, need)?
-        } else {
-            h.level_data(bytes, level)?
+        let data = match h.compression {
+            2 => (!h.dxt_chain_ends(level)).then(|| h.level_span(bytes, level, need)),
+            1 => Some(h.level_span(bytes, level, palette_level_bytes(lw, lh, h.alpha_bits))),
+            _ => h.level_data(bytes, level)?,
         };
         let Some(data) = data else {
             break;
         };
         let bytes = match h.compression {
-            1 => decode_raw1(h.palette, data, lw, lh, h.alpha_bits)?,
+            1 => {
+                let need = palette_level_bytes(lw, lh, h.alpha_bits);
+                decode_raw1(h.palette, &pad_to(data, need), lw, lh, h.alpha_bits)?
+            }
             2 => pad_to(data, need),
             3 => decode_raw3(data, lw, lh)?,
             other => return Err(Error::UnknownCompression(other)),
@@ -353,6 +370,10 @@ pub fn decode_level(texels: BlpTexels, width: u32, height: u32, bytes: &[u8]) ->
     let Some(fmt) = texels.codec() else {
         return bytes.to_vec();
     };
+    // Texpresso splits its output into rows of `width * 16` bytes, and an empty row panics.
+    if width == 0 {
+        return Vec::new();
+    }
     let blocks = pad_to(bytes, fmt.compressed_size(width as usize, height as usize));
     let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
     fmt.decompress(&blocks, width as usize, height as usize, &mut out);
@@ -360,12 +381,24 @@ pub fn decode_level(texels: BlpTexels, width: u32, height: u32, bytes: &[u8]) ->
 }
 
 /// `data` zero-padded or truncated to exactly `need` bytes. A zero BC block is black at alpha 0,
-/// so a DXTC level is completed from the file first (`Header::dxt_level_span`).
+/// so a DXTC level is completed from the file first (`Header::level_span`).
 fn pad_to(data: &[u8], need: usize) -> Vec<u8> {
     let mut out = vec![0u8; need];
     let n = data.len().min(need);
     out[..n].copy_from_slice(&data[..n]);
     out
+}
+
+/// A palettized level's bytes: one index per pixel, then the alpha plane `0x5a8790` and
+/// `0x5a87d0` read from the pixel count on, at 8, 4 or 1 bits per pixel; any other depth has none.
+fn palette_level_bytes(w: u32, h: u32, alpha_bits: u32) -> usize {
+    let px = (w as usize) * (h as usize);
+    px + match alpha_bits {
+        1 => px.div_ceil(8),
+        4 => px.div_ceil(2),
+        8 => px,
+        _ => 0,
+    }
 }
 
 /// Palettized: 1-byte indices into the BGRA palette, then a packed `alpha_bits` alpha block.
@@ -427,11 +460,7 @@ fn decode_raw3(data: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
 
 /// DXTC to RGBA8; a level the file ends inside is zero-padded first.
 fn decode_dxt(data: &[u8], w: u32, h: u32, texels: BlpTexels) -> Result<Vec<u8>> {
-    let fmt = texels.codec().expect("dxt_texels never returns Rgba8Unorm");
-    let blocks = pad_to(data, fmt.compressed_size(w as usize, h as usize));
-    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
-    fmt.decompress(&blocks, w as usize, h as usize, &mut out);
-    Ok(out)
+    Ok(decode_level(texels, w, h, data))
 }
 
 #[cfg(test)]
@@ -499,7 +528,7 @@ mod tests {
         let mut sizes = [0u32; 16];
         let mut payload = Vec::new();
         let base = (HEADER_SIZE + PALETTE_SIZE) as u32;
-        // The chain count for 8x8 is 3, so the stored 1x1 is past it and unread.
+        // The chain count for 8x8 is 4 (8, 4, 2, 1): the stored 1x1 is read.
         for (i, (w, h)) in [(8u32, 8u32), (4, 4), (2, 2), (1, 1)]
             .into_iter()
             .enumerate()
@@ -515,6 +544,22 @@ mod tests {
         b.resize(HEADER_SIZE + PALETTE_SIZE, 0);
         b.extend_from_slice(&payload);
         b
+    }
+
+    /// `0x5a4ac0` counts levels until both sides are 1: 8x8 has 8, 4, 2, 1, and 256x64 has 9.
+    #[test]
+    fn the_chain_keeps_the_one_by_one_level() {
+        assert_eq!(mip_chain_count(8, 8, true), 4);
+        assert_eq!(mip_chain_count(256, 256, true), 9);
+        assert_eq!(mip_chain_count(256, 64, true), 9);
+        assert_eq!(mip_chain_count(1, 1, true), 1);
+        assert_eq!(mip_chain_count(1, 16, true), 5);
+        assert_eq!(mip_chain_count(8, 8, false), 0);
+        let b = dxt_blp(0, 8);
+        let decoded = decode(&b).unwrap();
+        assert_eq!(decoded.mip_chain_count(), 4);
+        let last = decoded.mips.last().unwrap();
+        assert_eq!((last.width, last.height), (1, 1));
     }
 
     #[test]
@@ -593,7 +638,7 @@ mod tests {
         b[84 + 2 * 4..88 + 2 * 4].copy_from_slice(&short.to_le_bytes());
         let off = native_level_offset(&b, 2);
         let native = decode_native(&b).expect("short tail still decodes");
-        let tail = native.mips.last().unwrap();
+        let tail = &native.mips[2];
         assert_eq!((tail.width, tail.height), (2, 2));
         assert_eq!(tail.bytes.len(), 8, "one whole BC1 block");
         assert_eq!(
@@ -610,7 +655,127 @@ mod tests {
         assert_eq!(decoded.mips.len(), native.mips.len());
         let mut out = vec![0u8; 2 * 2 * 4];
         texpresso::Format::Bc1.decompress(&tail.bytes, 2, 2, &mut out);
-        assert_eq!(out, decoded.mips.last().unwrap().rgba);
+        assert_eq!(out, decoded.mips[2].rgba);
+    }
+
+    /// A zero width reads as a zero height does, an empty level; no shipped BLP has either.
+    #[test]
+    fn a_zero_dimension_decodes_to_an_empty_level() {
+        let dxt1 = |width, height| {
+            let mut offsets = [0u32; 16];
+            let mut sizes = [0u32; 16];
+            offsets[0] = HEADER_SIZE as u32;
+            sizes[0] = 8;
+            let mut b = header(2, 0, 0, 0, width, height, offsets, sizes);
+            b.extend_from_slice(&[0; 8]);
+            b
+        };
+        for (w, h) in [(0, 4), (4, 0), (0, 0)] {
+            let b = dxt1(w, h);
+            assert!(decode(&b).unwrap().mips[0].rgba.is_empty(), "{w}x{h}");
+            assert!(
+                decode_native(&b).unwrap().mips[0].bytes.is_empty(),
+                "{w}x{h}"
+            );
+            assert!(
+                decode_level(BlpTexels::Bc1, w, h, &[0; 8]).is_empty(),
+                "{w}x{h}"
+            );
+        }
+        assert_eq!(decode(&dxt1(4, 4)).unwrap().mips[0].rgba.len(), 64);
+    }
+
+    /// The header's size bounds nothing (`0x5a8558` tests it for zero): a level recorded at or past
+    /// the file's end, with a size past it too, zero-fills where a bound on that size failed the
+    /// whole texture.
+    #[test]
+    fn a_level_size_past_the_file_reads_from_its_offset() {
+        let mut b = dxt_blp(0, 8);
+        let len = b.len() as u32;
+        for offset in [len, len + 100] {
+            b[20 + 3 * 4..24 + 3 * 4].copy_from_slice(&offset.to_le_bytes());
+            b[84 + 3 * 4..88 + 3 * 4].copy_from_slice(&0xfffd_4bacu32.to_le_bytes());
+            let native = decode_native(&b).expect("a broken size past the file still decodes");
+            assert_eq!(native.mips.len(), 4);
+            assert_eq!(native.mips[3].bytes, [0u8; 8], "past the file, zeros");
+            assert_eq!(decode(&b).expect("and to RGBA").mips.len(), 4);
+        }
+    }
+
+    /// A palettized level is read by its dimensions (`0x5a8ce0` passes the converter no size), so
+    /// Turtle's dwarf hair (`Character\Dwarf\Hair00_0N.blp`: a 1×1 level at the file's end with
+    /// size `0xfffaa618`) decodes whole, the level past the file zero-filled, as a DXT level's is.
+    #[test]
+    fn a_palettized_level_past_the_file_reads_from_its_offset() {
+        // 2×1 with 8-bit alpha, then its 1×1 level at the file's end with a garbage size.
+        let level0 = (HEADER_SIZE + PALETTE_SIZE) as u32;
+        let mut offsets = [0u32; 16];
+        let mut sizes = [0u32; 16];
+        offsets[0] = level0;
+        sizes[0] = 4;
+        offsets[1] = level0 + 4;
+        sizes[1] = 0xfffa_a618;
+        let mut b = header(1, 8, 8, 1, 2, 1, offsets, sizes);
+        b.resize(HEADER_SIZE + PALETTE_SIZE, 0);
+        b[HEADER_SIZE..HEADER_SIZE + 4].copy_from_slice(&[10, 20, 30, 0]); // palette 0, BGRA
+        b.extend_from_slice(&[0, 0, 255, 128]); // two indices, two alpha bytes
+        let rgba = decode(&b).expect("a broken size past the file still decodes");
+        assert_eq!(rgba.mips.len(), 2);
+        assert_eq!(rgba.mips[0].rgba, [30, 20, 10, 255, 30, 20, 10, 128]);
+        assert_eq!(
+            rgba.mips[1].rgba,
+            [30, 20, 10, 0],
+            "past the file: index 0, alpha 0"
+        );
+        let native = decode_native(&b).expect("and natively");
+        assert_eq!(native.mips.len(), 2);
+        assert_eq!(native.mips[1].bytes, rgba.mips[1].rgba);
+    }
+
+    /// A palettized level is its dimensions' bytes from its offset, not its stored size: a 2×1
+    /// level with 8-bit alpha stored as 2 bytes still takes its alpha plane from the 2 after it.
+    #[test]
+    fn a_palettized_level_reads_past_a_short_stored_size() {
+        let level0 = (HEADER_SIZE + PALETTE_SIZE) as u32;
+        let mut offsets = [0u32; 16];
+        let mut sizes = [0u32; 16];
+        offsets[0] = level0;
+        sizes[0] = 2;
+        let mut b = header(1, 8, 8, 0, 2, 1, offsets, sizes);
+        b.resize(HEADER_SIZE + PALETTE_SIZE, 0);
+        b[HEADER_SIZE..HEADER_SIZE + 4].copy_from_slice(&[10, 20, 30, 0]); // palette 0, BGRA
+        b.extend_from_slice(&[0, 0, 64, 128]); // two indices, then two alpha bytes past the size
+        let rgba = decode(&b).expect("decodes");
+        assert_eq!(rgba.mips[0].rgba, [30, 20, 10, 64, 30, 20, 10, 128]);
+        let native = decode_native(&b).expect("and natively");
+        assert_eq!(native.mips[0].bytes, rgba.mips[0].rgba);
+    }
+
+    /// The file load's palette path (`0x5a8590` to `0x5a86af`) never reads a level's size, so a
+    /// palettized chain runs to the formula's count: a zero size is read from its offset, and a
+    /// zero offset from the file's first bytes.
+    #[test]
+    fn a_palettized_chain_runs_past_a_zero_size_or_offset() {
+        // 4×1 with 8-bit alpha: level 1 (2×1) with size 0, level 2 (1×1) with offset and size 0.
+        let level0 = (HEADER_SIZE + PALETTE_SIZE) as u32;
+        let mut offsets = [0u32; 16];
+        let mut sizes = [0u32; 16];
+        offsets[0] = level0;
+        sizes[0] = 8;
+        offsets[1] = level0 + 8;
+        let mut b = header(1, 8, 8, 1, 4, 1, offsets, sizes);
+        b.resize(HEADER_SIZE + PALETTE_SIZE, 0);
+        b[HEADER_SIZE..HEADER_SIZE + 4].copy_from_slice(&[10, 20, 30, 0]); // palette 0, BGRA
+        b.extend_from_slice(&[0, 0, 0, 0, 1, 2, 3, 4]);
+        b.extend_from_slice(&[0, 0, 77, 99]);
+        let rgba = decode(&b).expect("decodes");
+        assert_eq!(rgba.mips.len(), 3);
+        assert_eq!(rgba.mips[1].rgba, [30, 20, 10, 77, 30, 20, 10, 99]);
+        // Index `B` (0x42, an empty palette entry) and alpha `L` (0x4c) from the magic.
+        assert_eq!(rgba.mips[2].rgba, [0, 0, 0, 0x4c]);
+        let native = decode_native(&b).expect("and natively");
+        assert_eq!(native.mips.len(), 3);
+        assert_eq!(native.mips[2].bytes, rgba.mips[2].rgba);
     }
 
     /// A 2×8 DXT3 level is stored as one block (`max(1, (2/4)·(8/4))`) where the grid needs two;
@@ -712,5 +877,27 @@ mod tests {
                 150, 140, 130, 160,
             ]
         );
+    }
+
+    /// A small DXTC BLP with **no palette**: its first mip sits at `HEADER_SIZE`, as the real
+    /// addon icons do (e.g. Tmog's 16x16 `ui-searchbox-icon.blp`, 516 bytes). The decoder must not
+    /// demand the 1024-byte palette window for a non-paletted file.
+    #[test]
+    fn dxt_without_a_palette_decodes() {
+        let payload = vec![0u8; 16]; // one 4x4 DXT5 block
+        let mut offsets = [0u32; 16];
+        let mut sizes = [0u32; 16];
+        offsets[0] = HEADER_SIZE as u32;
+        sizes[0] = payload.len() as u32;
+        let mut b = header(2, 8, 7, 0, 4, 4, offsets, sizes);
+        b.extend_from_slice(&payload); // no palette gap
+        assert!(
+            b.len() < HEADER_SIZE + PALETTE_SIZE,
+            "the file is shorter than the palette window"
+        );
+        let decoded = decode(&b).expect("a 4x4 DXT5 with no palette must decode");
+        assert_eq!((decoded.width, decoded.height), (4, 4));
+        assert_eq!(decoded.mips.len(), 1);
+        assert_eq!(decoded.mips[0].rgba.len(), 4 * 4 * 4);
     }
 }

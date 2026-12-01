@@ -68,7 +68,7 @@ impl Default for AmbientOcclusion {
 struct AoOn(bool);
 
 pub(super) fn plugin(app: &mut App) {
-    let on = crate::webenv::var("WOW_AO").is_none_or(|v| v != "0");
+    let on = std::env::var("WOW_AO").ok().is_none_or(|v| v != "0");
     app.add_plugins(ExtractComponentPlugin::<AmbientOcclusion>::default())
         .insert_resource(AoOn(on))
         .add_systems(Update, (attach, toggle, drive).chain());
@@ -155,7 +155,7 @@ fn init_pipelines(
     commands.insert_resource(AoPipelines {
         shader: asset_server.load(SHADER),
         fullscreen: fullscreen_shader.clone(),
-        show: crate::webenv::var("WOW_AO").is_some_and(|v| v == "show"),
+        show: std::env::var("WOW_AO").ok().is_some_and(|v| v == "show"),
         pairs: HashMap::new(),
     });
 }
