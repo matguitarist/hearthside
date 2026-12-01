@@ -651,7 +651,27 @@ fn display_modes<'a>(
         height: res.height() as u32,
     })
     .filter(|r| r.width > 0 && r.height > 0);
-    (offered_modes(monitors, widescreen), current)
+    (
+        fit_menu(offered_modes(monitors, widescreen), current),
+        current,
+    )
+}
+
+/// The stock Video menu's button count (`UIDROPDOWNMENU_MAXBUTTONS`, `UIDropDownMenu.lua:1`).
+const MENU_ROWS: usize = 32;
+
+/// Deviation: at most [`MENU_ROWS`] rows, the live size included once it is seated, keeping the
+/// largest. A 1.12-era display offered a handful of modes; a Mac lists dozens of scaled ones, and
+/// past 32 the stock dropdown's `AddButton` raises "Too many buttons" at every UI load.
+fn fit_menu(
+    mut offered: Vec<ScreenResolution>,
+    current: Option<ScreenResolution>,
+) -> Vec<ScreenResolution> {
+    let room = MENU_ROWS - usize::from(current.is_some_and(|c| !offered.contains(&c)));
+    if offered.len() > room {
+        offered.drain(..offered.len() - room);
+    }
+    offered
 }
 
 /// The resolution list read at the call, the call host's half of
@@ -1414,6 +1434,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(800, 600), (1024, 768), (1280, 1024), (1600, 1200)]
         );
+    }
+
+    /// Dozens of display modes are cut to the menu's 32 rows, the largest kept, with room left
+    /// for a live size the list lacks.
+    #[test]
+    fn the_list_fits_the_stock_menu() {
+        let modes: Vec<_> = (0..50)
+            .map(|i| ScreenResolution {
+                width: 1000 + i * 10,
+                height: 800,
+            })
+            .collect();
+        let fitted = fit_menu(modes.clone(), None);
+        assert_eq!(fitted.len(), MENU_ROWS);
+        assert_eq!(fitted.last(), modes.last());
+        let odd = ScreenResolution {
+            width: 999,
+            height: 777,
+        };
+        assert_eq!(fit_menu(modes.clone(), Some(odd)).len(), MENU_ROWS - 1);
+        assert_eq!(fit_menu(modes.clone(), Some(modes[49])).len(), MENU_ROWS);
+        assert_eq!(fit_menu(modes[..3].to_vec(), Some(odd)).len(), 3);
     }
 
     #[test]
