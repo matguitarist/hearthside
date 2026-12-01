@@ -204,6 +204,11 @@ end
     fn the_real_chain_patches_the_login_refusals_and_the_realm_suffixes() {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        // These are the enGB patch's changes; the enUS client's `Localize()` keeps the base text.
+        if chain.locale().tag() != u32::from_be_bytes(*b"enGB") {
+            benilla_formats::skipped("the install is not enGB", &[data]);
+            return;
+        }
 
         let base = chain.read_file(GLUE_STRINGS).expect("GlueStrings.lua");
         let base = parse_glue_strings(&String::from_utf8_lossy(&base));

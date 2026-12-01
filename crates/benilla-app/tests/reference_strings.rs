@@ -164,8 +164,13 @@ fn no_user_facing_sentence_is_written_in_rust_when_the_reference_ships_one() {
             }
         }
         // Every source must contribute: the `Localize()` files wrap their assignments in a
-        // function, a shape the base tables never have.
-        assert!(taken > 0, "{file} contributed no sentences");
+        // function, a shape the base tables never have. The enUS client's two `Localization.lua`
+        // patches redefine no string, only frames, so only an enGB chain holds them to it.
+        let en_gb = chain.locale().tag() == u32::from_be_bytes(*b"enGB");
+        assert!(
+            taken > 0 || (!en_gb && file.ends_with("Localization.lua")),
+            "{file} contributed no sentences"
+        );
     }
 
     let mut sources = Vec::new();
@@ -183,7 +188,9 @@ fn no_user_facing_sentence_is_written_in_rust_when_the_reference_ships_one() {
             Some(sibling) => sibling.to_string(),
             None => format!("benilla-app/{raw}"),
         };
-        if is_instrument(&rel) {
+        // The Survivors mode (this fork's) writes its own text: its screens are not the 1.12 UI's,
+        // and its words move to a catalog of their own when it is translated, not to these keys.
+        if is_instrument(&rel) || rel.starts_with("benilla-app/src/survivors/") {
             continue;
         }
         let src = strip_test_modules(&std::fs::read_to_string(path).expect("read source"));

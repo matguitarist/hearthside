@@ -23,7 +23,11 @@ fn cinematic(data: &Path, name: &str) -> Option<PathBuf> {
 
 fn open(name: &str) -> Option<Movie> {
     let data = benilla_formats::wow_data_or_skip!(None);
-    let path = cinematic(&data, name).unwrap_or_else(|| panic!("{name} is not in the install"));
+    // The movies are optional: an install fetched without them skips, as one without data does.
+    let Some(path) = cinematic(&data, name) else {
+        benilla_formats::skipped(&format!("{name} is not in the install"), &[data]);
+        return None;
+    };
     let file = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     Some(Movie::open(file).unwrap_or_else(|e| panic!("{name}: {e}")))
 }

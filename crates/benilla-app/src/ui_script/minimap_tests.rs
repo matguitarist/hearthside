@@ -201,16 +201,24 @@ fn hovering_the_indicator_shows_and_live_updates_the_game_time_tooltip() {
         "OnEnter owns the tooltip (the Scripts-walker auto-enable capturing at {x},{y})"
     );
     // The enGB `LocalizeFrames` sets `TwentyFourHourTime = 1` (`Localization.lua:20`): 21:07.
+    // The enUS one leaves it unset, and the clock reads 9:07 PM.
     let text = |s: &UiScript| {
         s.eval::<String>("return GameTooltipTextLeft1:GetText()")
             .unwrap()
     };
-    assert_eq!(text(&s), "21:07");
+    let h24 = s.eval::<bool>("return not not TwentyFourHourTime").unwrap();
+    let clock =
+        |h24_text: &'static str, h12_text: &'static str| if h24 { h24_text } else { h12_text };
+    assert_eq!(text(&s), clock("21:07", "9:07 PM"));
 
     // While owned, `GameTimeFrame_Update` refreshes the tooltip (`GameTime.lua:20-22`).
     s.set_game_time(21, 8);
     s.tick(0.016);
-    assert_eq!(text(&s), "21:08", "the owned tooltip follows the clock");
+    assert_eq!(
+        text(&s),
+        clock("21:08", "9:08 PM"),
+        "the owned tooltip follows the clock"
+    );
 
     // Inside the raw 50x50 rect but in the left inset: not hoverable.
     s.mouse_move(l + 2.0, y);

@@ -59,6 +59,16 @@ fn methods_of(s: &UiScript) -> BTreeSet<String> {
         .collect()
 }
 
+/// The flag a client's own `Localization.lua` raises for its locale (`LOCALE_enUS = 1`): a 1.12.1
+/// global of that locale's client, missing from the enGB reference table.
+fn locale_flag(n: &str) -> bool {
+    n.strip_prefix("LOCALE_").is_some_and(|l| {
+        l.len() == 4
+            && l[..2].bytes().all(|b| b.is_ascii_lowercase())
+            && l[2..].bytes().all(|b| b.is_ascii_uppercase())
+    })
+}
+
 /// A name the layer may define: its prefix, or a slash alias's `SLASH_BENILLA_` form.
 fn layer_prefixed(n: &str) -> bool {
     n.starts_with("Benilla") || n.starts_with("BENILLA_") || n.starts_with("SLASH_BENILLA_")
@@ -72,7 +82,7 @@ fn production_beyond(s: &UiScript, engine: &UiScript) -> (Vec<String>, Vec<Strin
     let globals = globals_of(s)
         .into_iter()
         .filter(|n| !reference.contains(n.as_str()) && !engine_globals.contains(n))
-        .filter(|n| !layer_prefixed(n))
+        .filter(|n| !layer_prefixed(n) && !locale_flag(n))
         .collect();
     let engine_methods = methods_of(engine);
     let methods = methods_of(s)
