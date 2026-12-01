@@ -50,6 +50,8 @@ COPY pandaria-install /usr/local/bin/
 # no console (no terminal in a container), SOAP for the launcher's commands, inside the network, and
 # the updater on for all four databases (1 auth, 2 characters, 4 world, 8 playerbots): at each start
 # it applies the SQL updates a database lacks, so an image newer than the database brings it forward.
+# Its `sql.updates` lines are logged at info, which the default root logger (errors only) drops, so
+# an update's log names each file it applies and each database's summary.
 # The playerbots module reads its config from the working directory, bin.
 RUN cd /opt/pandaria/etc \
     && db='s#"127\.0\.0\.1;3306;[^;]*;[^;]*;\([a-z_]*\)"#"database;3306;pandaria;pandaria;\1"#' \
@@ -58,6 +60,7 @@ RUN cd /opt/pandaria/etc \
         -e 's#^SourceDirectory *=.*#SourceDirectory = "/opt/pandaria/src"#' \
         -e 's#^MySQLExecutable *=.*#MySQLExecutable = "/usr/bin/mysql"#' \
         -e 's#^Updates\.EnableDatabases *=.*#Updates.EnableDatabases = 15#' \
+        -e '/^Logger\.sql\.sql=/a Logger.sql.updates=3,Console Server' \
         worldserver.conf.dist > worldserver.conf \
     && sed -e "$db" -e 's#^LogsDir = .*#LogsDir = "/logs"#' authserver.conf.dist > authserver.conf \
     && cp playerbots.conf.dist playerbots.conf && ln -s ../etc/playerbots.conf ../bin/playerbots.conf \
@@ -65,7 +68,8 @@ RUN cd /opt/pandaria/etc \
     && grep -q 'database;3306;pandaria;pandaria;auth' authserver.conf \
     && grep -q 'database;3306;pandaria;pandaria;playerbots' worldserver.conf \
     && grep -q '^SourceDirectory = "/opt/pandaria/src"' worldserver.conf && grep -q '^Updates.EnableDatabases = 15' worldserver.conf \
-    && grep -q '^MySQLExecutable = "/usr/bin/mysql"' worldserver.conf
+    && grep -q '^MySQLExecutable = "/usr/bin/mysql"' worldserver.conf \
+    && grep -q '^Logger.sql.updates=3,Console Server' worldserver.conf
 
 ARG PANDARIA_REF
 LABEL hearthside.pandaria.ref=${PANDARIA_REF}
