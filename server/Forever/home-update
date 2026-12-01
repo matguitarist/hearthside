@@ -34,7 +34,7 @@ dbx() { docker exec -i -e MYSQL_PWD=password "$p-database" "$@"; }
 built() {
     local v
     v=$(docker image inspect -f '{{index .Config.Labels "hearthside.forever.ref"}}' "$p:1" 2>/dev/null || true)
-    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n 's/^FOREVER_REF=//p' .refs 2>/dev/null)
+    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n 's/^FOREVER_REF=//p' .refs 2>/dev/null || true)
     [ -n "$v" ] || v=$(sed -n 's/^ARG FOREVER_REF=//p' Dockerfile)
     echo "$v"
 }
@@ -217,8 +217,8 @@ if [ "$mode" = run ]; then
     set_ref BACKUP "$saved"
     set_ref UPDATED "$(date -u +%FT%TZ)"
 else
-    prev=$(sed -n 's/^PREVIOUS_REF=//p' .refs 2>/dev/null)
-    backup=$(sed -n 's/^BACKUP=//p' .refs 2>/dev/null)
+    prev=$(sed -n 's/^PREVIOUS_REF=//p' .refs 2>/dev/null || true)
+    backup=$(sed -n 's/^BACKUP=//p' .refs 2>/dev/null || true)
     [ -n "$prev" ] && [ -f "$backup" ] && docker image inspect "$p:previous" >/dev/null 2>&1 ||
         { echo "there is no server from before the last update to go back to"; exit 1; }
     gunzip -c "$backup" | tail -n 1 | grep -q '^-- Dump completed' || { echo "the backup from the update is incomplete: $backup"; exit 1; }

@@ -31,11 +31,14 @@ image=$p:1
 dc() { ./home-compose "$@"; }
 dbx() { docker exec -i -e MYSQL_PWD=password "$p-database" "$@"; }
 
-# What the image was built from: its label, else `.refs` after an update, else the recipe's pin.
+# What the image was built from: its label, else `.refs` after an update, else the commit the setup
+# fetched, else the recipe's pin. The pin alone can mislead: the launcher copies a newer recipe first.
 built() {
     local v
     v=$(docker image inspect -f '{{index .Config.Labels "hearthside.pandaria.ref"}}' "$image" 2>/dev/null || true)
-    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n 's/^PANDARIA_REF=//p' .refs 2>/dev/null)
+    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n 's/^PANDARIA_REF=//p' .refs 2>/dev/null || true)
+    # An image from before the label: the commit its setup fetched, from the setup's build log.
+    [ -n "$v" ] || v=$(sed -n 's/.*git fetch -q --depth 1 origin \([0-9a-f]\{40\}\).*/\1/p' build.log 2>/dev/null | tail -n 1 || true)
     [ -n "$v" ] || v=$(sed -n 's/^ARG PANDARIA_REF=//p' Dockerfile)
     echo "$v"
 }
@@ -213,8 +216,8 @@ if [ "$mode" = run ]; then
         step "Waiting for the world to open…" ready
     fi
 else
-    prev=$(sed -n 's/^PREVIOUS_REF=//p' .refs 2>/dev/null)
-    backup=$(sed -n 's/^BACKUP=//p' .refs 2>/dev/null)
+    prev=$(sed -n 's/^PREVIOUS_REF=//p' .refs 2>/dev/null || true)
+    backup=$(sed -n 's/^BACKUP=//p' .refs 2>/dev/null || true)
     [ -n "$prev" ] && [ -f "$backup" ] && docker image inspect "$p:previous" >/dev/null 2>&1 ||
         { echo "there is no server from before the last update to go back to"; exit 1; }
     gunzip -c "$backup" | tail -n 1 | grep -q '^-- Dump completed' || { echo "the backup from the update is incomplete: $backup"; exit 1; }

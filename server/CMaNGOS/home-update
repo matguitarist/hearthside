@@ -31,7 +31,7 @@ args=(CMANGOS_REF PLAYERBOTS_REF CLASSICDB_REF)
 built() {
     local v
     v=$(docker image inspect -f "{{index .Config.Labels \"hearthside.vanilla.$1\"}}" "$image" 2>/dev/null || true)
-    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n "s/^$1=//p" .refs 2>/dev/null)
+    [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n "s/^$1=//p" .refs 2>/dev/null || true)
     if [ -z "$v" ] && [ "$1" = CMANGOS_REF ]; then
         v=$(docker run --rm --entrypoint ./mangosd "$image" --version 2>/dev/null | grep -o '[0-9a-f]\{40\}' | head -n 1 || true)
     fi

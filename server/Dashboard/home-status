@@ -221,6 +221,8 @@ built() {
     local dir=$1 project=$2 key=$3 v
     v=$(docker image inspect -f "{{index .Config.Labels \"hearthside.${project#hearthside-}.ref\"}}" $project:1 2>/dev/null || true)
     [ -n "$v" ] && [ "$v" != "<no value>" ] || v=$(sed -n "s/^$key=//p" $dir/.refs 2>/dev/null || true)
+    # An image from before the label: the commit its setup fetched (Pandaria's `build.log`).
+    [ -n "$v" ] || v=$(sed -n 's/.*git fetch -q --depth 1 origin \([0-9a-f]\{40\}\).*/\1/p' $dir/build.log 2>/dev/null | tail -n 1 || true)
     [ -n "$v" ] || v=$(sed -n "s/^ARG $key=//p" $dir/Dockerfile 2>/dev/null || true)
     echo "$v"
 }
