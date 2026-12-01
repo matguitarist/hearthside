@@ -32,6 +32,7 @@ mod postcard;
 mod profile;
 mod talents;
 mod units;
+mod warm;
 mod worldmap;
 
 use benilla_world::schedule::WorldStage;
@@ -161,7 +162,8 @@ impl Plugin for SurvivorsPlugin {
             .add_message::<enemies::Loot>()
             .add_plugins(bevy::ui_render::UiMaterialPlugin::<hud::SweepUiMaterial>::default())
             .add_plugins(bevy::ui_render::UiMaterialPlugin::<fill::FillMaterial>::default())
-            .add_systems(Startup, hud::setup_hud)
+            .add_systems(Startup, (hud::setup_hud, warm::spawn))
+            .add_systems(Update, warm::retire)
             .add_systems(Update, hero::daylight)
             .add_systems(
                 Update,

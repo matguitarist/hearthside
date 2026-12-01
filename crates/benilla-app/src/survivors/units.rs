@@ -417,9 +417,9 @@ impl Fx<'_> {
             misses: Vec::new(),
             source: None,
             dest,
-            // UNIT, plus DEST for a cast at a point: the launcher flies per unit or at the point
-            // as it does for a server's GO.
-            target_mask: 0x2 | if dest.is_some() { 0x40 } else { 0 },
+            // As a 1.12 server's GO marks them: DEST_LOCATION alone for a cast at a point, UNIT for
+            // one at units, so the launcher flies at the point or per unit as it would online.
+            target_mask: if dest.is_some() { 0x40 } else { 0x2 },
             ammo_display_id: None,
             seq,
             at: None,
