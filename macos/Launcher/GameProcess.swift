@@ -79,6 +79,7 @@ final class GameProcess: ObservableObject {
                 env["WOW_DATA"] = Paths.data.path
                 env["BENILLA_HOME"] = Paths.gameConfig.path
                 env["NO_COLOR"] = "1" // a readable log file, not ANSI escapes
+                if GameMode.current == .survivors { env.merge(Prefs.survivorsEffects()) { $1 } }
                 p.environment = env
             }
             p.standardOutput = log

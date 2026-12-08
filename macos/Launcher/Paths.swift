@@ -52,6 +52,20 @@ enum Prefs {
     static let homeDirKey = "homeServerFolder"
     static let pandariaFolderKey = "pandariaFolder"
     static let pandariaOcclusionKey = "pandariaAmbientOcclusion"
+    /// Survivors' own passes (Settings › Survivors › Graphics), on by default.
+    static let survivorsOcclusionKey = "survivorsAmbientOcclusion"
+    static let survivorsMistKey = "survivorsMist"
+    static let survivorsGradeKey = "survivorsColorGrade"
+
+    /// `WOW_AO`, `WOW_ATMOS` and `WOW_GRADE` for the game: "0" for each effect turned off.
+    static func survivorsEffects(_ defaults: UserDefaults = .standard) -> [String: String] {
+        let on = { (key: String) in defaults.object(forKey: key) as? Bool ?? true }
+        var env: [String: String] = [:]
+        if !on(survivorsOcclusionKey) { env["WOW_AO"] = "0" }
+        if !on(survivorsMistKey) { env["WOW_ATMOS"] = "0" }
+        if !on(survivorsGradeKey) { env["WOW_GRADE"] = "0" }
+        return env
+    }
     static let pandariaMistKey = "pandariaGroundMist"
     static let pandariaFogKey = "pandariaFogLevel"
     static let foreverFolderKey = "foreverFolder"

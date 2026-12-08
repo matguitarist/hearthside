@@ -87,6 +87,9 @@ struct SurvivorsSettings: View {
     @State private var confirmReset = false
     @State private var confirmRestore: URL?
     @State private var failure: String?
+    @AppStorage(Prefs.survivorsOcclusionKey) private var occlusion = true
+    @AppStorage(Prefs.survivorsMistKey) private var mist = true
+    @AppStorage(Prefs.survivorsGradeKey) private var grade = true
     /// Bumped when the camera is written, so the picker reads the file again.
     @State private var cameraVersion = 0
 
@@ -98,6 +101,7 @@ struct SurvivorsSettings: View {
             }
             characters
             save
+            effects
             Section("Playing") {
                 Picker("Camera", selection: camera) {
                     Text("Locked").tag(false)
@@ -134,6 +138,21 @@ struct SurvivorsSettings: View {
             Text("The current save goes to the Trash first.")
         }
         .alert(failure ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {}
+    }
+
+    /// The mode's own passes, each its `WOW_` switch at the next Play (`Prefs.survivorsEffects`).
+    private var effects: some View {
+        Section {
+            Toggle("Ambient occlusion", isOn: $occlusion)
+            Toggle("Ground mist", isOn: $mist)
+            Toggle("Color grade", isOn: $grade)
+        } header: {
+            Text("Graphics")
+        } footer: {
+            Text("Ambient occlusion shades the corners and contact points of the world. Ground mist gathers in the zone's fog colour, lit by the sun between the trees. The color grade sharpens a little and warms the colours. They apply at the next Play; in the game, O, V and G switch them for that run.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .disabled(game.running)
     }
 
     private var characters: some View {
