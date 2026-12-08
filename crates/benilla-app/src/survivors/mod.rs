@@ -34,6 +34,7 @@ mod talents;
 mod units;
 mod warm;
 mod worldmap;
+mod zoneinfo;
 
 use benilla_world::schedule::WorldStage;
 use bevy::prelude::*;
@@ -66,6 +67,7 @@ impl Plugin for SurvivorsPlugin {
             .add_plugins(atmos::plugin)
             .add_plugins(hide_ui::plugin)
             .add_plugins(difficulty::plugin)
+            .add_plugins(zoneinfo::plugin)
             .add_plugins(talents::plugin)
             .add_plugins(achievements::plugin)
             .init_state::<Phase>()
